@@ -109,8 +109,13 @@ def get_args():
 	parser.add_argument('-slurm_user','--slurm_user', dest='slurm_user', default='cirasa', required=False, type=str, help='Username enabled to run in Slurm cluster')
 	parser.add_argument('-slurm_host','--slurm_host', dest='slurm_host', default='localhost', required=False, type=str, help='Slurm cluster host/ipaddress')
 	parser.add_argument('-slurm_port','--slurm_port', dest='slurm_port', default=6820, required=False, type=int, help='Slurm rest service port')
+	parser.add_argument('--slurm_api_version', dest='slurm_api_version', default='v0.0.36', type=str, help='Slurm REST API version (default=v0.0.36)')
+	parser.add_argument('--slurm_rest_scheme', dest='slurm_rest_scheme', default='http', choices=['http', 'https'], help='Slurm REST transport protocol (default=http)')
+	parser.add_argument('--slurm_request_timeout', dest='slurm_request_timeout', default=10, type=float, help='Slurm REST HTTP request timeout in seconds (default=10)')
+	parser.add_argument('--slurm_account', dest='slurm_account', default='', type=str, help='Slurm accounting account (empty uses cluster default)')
 	parser.add_argument('-slurm_batch_workdir','--slurm_batch_workdir', dest='slurm_batch_workdir', default='/opt/slurm/batchlogs/caesar-rest', required=False, type=str, help='Cluster directory where to place Slurm batch logs (must be writable by slurm_user)')
-	parser.add_argument('-slurm_queue','--slurm_queue', dest='slurm_queue', default='normal', required=False, type=str, help='Slurm cluster queue for submitting jobs')
+	#parser.add_argument('-slurm_queue','--slurm_queue', dest='slurm_queue', default='normal', required=False, type=str, help='Slurm cluster queue for submitting jobs')
+	parser.add_argument('-slurm_queue', '--slurm_queue', dest='slurm_queue', default='', required=False, type=str, help='Slurm partition (empty uses cluster default)')
 	parser.add_argument('-slurm_jobdir','--slurm_jobdir', dest='slurm_jobdir', default='/mnt/storage/jobs', required=False, type=str, help='Path at which the job directory is mounted in Slurm cluster')	
 	parser.add_argument('-slurm_datadir','--slurm_datadir', dest='slurm_datadir', default='/mnt/storage/data', required=False, type=str, help='Path at which the data directory is mounted in Slurm cluster')	
 	parser.add_argument('-slurm_modeldir','--slurm_modeldir', dest='slurm_modeldir', default='/mnt/storage/models', required=False, type=str, help='Path at which the models directory is mounted in Slurm cluster')	
@@ -551,7 +556,6 @@ broker_url= broker_proto + '://' + broker_user + ':' + broker_pass + '@' + broke
 if job_scheduler=='celery':
 	logger.info("Using broker_url: %s" % broker_url)
 
-
 # - Kubernetes options
 kube_incluster= args.kube_incluster
 kube_config= args.kube_config
@@ -564,8 +568,12 @@ slurm_keyfile= args.slurm_keyfile
 slurm_user= args.slurm_user
 slurm_host= args.slurm_host
 slurm_port= args.slurm_port
+slurm_api_version= args.slurm_api_version
+slurm_rest_scheme= args.slurm_rest_scheme
+slurm_request_timeout= args.slurm_request_timeout
 slurm_batch_workdir= args.slurm_batch_workdir
 slurm_queue= args.slurm_queue
+slurm_account= args.slurm_account
 slurm_jobdir= args.slurm_jobdir
 slurm_datadir= args.slurm_datadir
 slurm_modeldir= args.slurm_modeldir
@@ -793,10 +801,14 @@ config.KUBE_CERTAUTHFILE= kube_cafile
 
 config.SLURM_KEYFILE= slurm_keyfile
 config.SLURM_QUEUE= slurm_queue
+config.SLURM_ACCOUNT= slurm_account
 config.SLURM_USER= slurm_user
 config.SLURM_HOST= slurm_host
-config.SLURM_BATCH_WORKDIR= slurm_batch_workdir
 config.SLURM_PORT= slurm_port
+config.SLURM_API_VERSION= slurm_api_version
+config.SLURM_REST_SCHEME= slurm_rest_scheme
+config.SLURM_REQUEST_TIMEOUT= slurm_request_timeout
+config.SLURM_BATCH_WORKDIR= slurm_batch_workdir
 config.SLURM_JOB_DIR= slurm_jobdir
 config.SLURM_DATA_DIR= slurm_datadir
 config.SLURM_MODEL_DIR= slurm_modeldir
@@ -955,18 +967,27 @@ if job_scheduler=='slurm' and jobmgr_slurm is not None:
 
 	# - Setting options
 	jobmgr_slurm.host= config.SLURM_HOST
-	jobmgr_slurm.port= config.SLURM_PORT	
+	jobmgr_slurm.port= config.SLURM_PORT
+	jobmgr_slurm.api_version= config.SLURM_API_VERSION
+	jobmgr_slurm.rest_scheme= config.SLURM_REST_SCHEME
+	jobmgr_slurm.request_timeout= config.SLURM_REQUEST_TIMEOUT
+
 	jobmgr_slurm.cluster_queue= config.SLURM_QUEUE
+	jobmgr_slurm.cluster_account= config.SLURM_ACCOUNT
+
 	jobmgr_slurm.keyfile= config.SLURM_KEYFILE
 	jobmgr_slurm.username= config.SLURM_USER
+
 	jobmgr_slurm.cluster_batch_workdir= config.SLURM_BATCH_WORKDIR
 	jobmgr_slurm.cluster_jobdir= config.SLURM_JOB_DIR
 	jobmgr_slurm.cluster_datadir= config.SLURM_DATA_DIR
 	jobmgr_slurm.cluster_modeldir= config.SLURM_MODEL_DIR
+
 	jobmgr_slurm.app_jobdir= config.JOB_DIR
 	jobmgr_slurm.app_datadir= config.UPLOAD_FOLDER
 	jobmgr_slurm.app_modeldir= config.MODEL_DIR
-	jobmgr_slurm.max_cores= config.SLURM_MAX_CORE_PER_JOB
+
+	jobmgr_slurm.max_cores= config.SLURM_MAX_CORE_PER_JOB	
 
 	# - Initialize client
 	logger.info("Initializing Slurm job manager ...")

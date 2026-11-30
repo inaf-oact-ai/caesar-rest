@@ -63,7 +63,10 @@ def get_args():
 	parser.add_argument('-slurm_user','--slurm_user', dest='slurm_user', default='cirasa', required=False, type=str, help='Username enabled to run in Slurm cluster')
 	parser.add_argument('-slurm_host','--slurm_host', dest='slurm_host', default='SLURM_HOST', required=False, type=str, help='Slurm cluster host/ipaddress')
 	parser.add_argument('-slurm_port','--slurm_port', dest='slurm_port', default=6820, required=False, type=int, help='Slurm rest service port')
-	
+	parser.add_argument('--slurm_api_version', dest='slurm_api_version', default='v0.0.36', type=str, help='Slurm REST API version (default=v0.0.36)')
+	parser.add_argument('--slurm_rest_scheme', dest='slurm_rest_scheme', default='http', choices=['http', 'https'], help='Slurm REST transport protocol (default=http)')
+	parser.add_argument('--slurm_request_timeout', dest='slurm_request_timeout', default=10, type=float, help='Slurm REST HTTP request timeout in seconds (default=10)')
+		
 	# - Log options
 	parser.add_argument('-loglevel','--loglevel', dest='loglevel', default='INFO', required=False, type=str, help='Log level to be used (default=INFO)')
 	parser.add_argument('--logtofile', dest='logtofile', action='store_true')	
@@ -226,6 +229,9 @@ def main():
 		# - Setting options
 		jobmgr_slurm.host= args.slurm_host
 		jobmgr_slurm.port= args.slurm_port
+		jobmgr_slurm.api_version= args.slurm_api_version
+		jobmgr_slurm.rest_scheme= args.slurm_rest_scheme
+		jobmgr_slurm.request_timeout= args.slurm_request_timeout
 		jobmgr_slurm.keyfile= args.slurm_keyfile
 		jobmgr_slurm.username= args.slurm_user
 		

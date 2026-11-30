@@ -52,10 +52,14 @@ class Config(object):
 
 	# - SLURM options
 	SLURM_KEYFILE= ''
-	SLURM_QUEUE= 'normal'
+	SLURM_QUEUE= '' # 'normal'
+	SLURM_ACCOUNT= ''
 	SLURM_USER= 'cirasa'
 	SLURM_HOST= 'lofar-gpu-01.oact.inaf.it'	# 'cirasa host'
 	SLURM_PORT= 6820
+	SLURM_API_VERSION= 'v0.0.36'
+	SLURM_REST_SCHEME= 'http'
+	SLURM_REQUEST_TIMEOUT= 10
 	SLURM_BATCH_WORKDIR= '/opt/caesar-rest/batchlogs'
 	SLURM_JOB_DIR= '/mnt/storage/jobs'  # Path at which the job directory is mounted in Slurm cluster 
 	SLURM_DATA_DIR= '/mnt/storage/data' # Path at which the data directory is mounted in Slurm cluster

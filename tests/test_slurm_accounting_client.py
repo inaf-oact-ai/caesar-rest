@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 import requests
+import json
 
 from caesar_rest import slurm_client
 
@@ -181,3 +182,172 @@ def test_invalid_job_id_never_calls_rest(monkeypatch):
 		assert client.get_accounting_job_status(invalid_id) is None
 
 	assert calls == []
+	
+	
+@pytest.mark.parametrize(
+	'scheme,version,expected',
+	[
+		(
+			'http',
+			'v0.0.36',
+			'http://localhost:6820/slurm/v0.0.36'
+		),
+		(
+			'https',
+			'v0.0.43',
+			'https://localhost:6820/slurm/v0.0.43'
+		)
+	]
+)
+def test_configurable_slurm_controller_url(
+		scheme, version, expected):
+
+	client = slurm_client.SlurmJobManager()
+	client.host = 'localhost'
+	client.port = 6820
+	client.rest_scheme = scheme
+	client.api_version = version
+
+	client.set_cluster_url()
+
+	assert client.cluster_url == expected
+
+
+@pytest.mark.parametrize(
+	'version',
+	[
+		'',
+		'latest',
+		'0.0.36',
+		'v0.0',
+		'../v0.0.36',
+		'v0.0.36/jobs'
+	]
+)
+def test_invalid_slurm_api_version(version):
+
+	client = slurm_client.SlurmJobManager()
+	client.host = 'localhost'
+	client.api_version = version
+
+	with pytest.raises(ValueError):
+		client.set_cluster_url()
+
+
+def test_invalid_slurm_rest_scheme():
+
+	client = slurm_client.SlurmJobManager()
+	client.host = 'localhost'
+	client.rest_scheme = 'ftp'
+
+	with pytest.raises(ValueError):
+		client.set_cluster_url()
+
+
+@pytest.mark.parametrize('port', [0, -1, 65536, '6820'])
+def test_invalid_slurm_rest_port(port):
+
+	client = slurm_client.SlurmJobManager()
+	client.host = 'localhost'
+	client.port = port
+
+	with pytest.raises(ValueError):
+		client.set_cluster_url()
+
+
+def test_configurable_slurm_accounting_url(monkeypatch):
+
+	client, calls = make_client(
+		monkeypatch,
+		{
+			'errors': [],
+			'jobs': [accounting_job()]
+		}
+	)
+
+	client.host = 'cluster.example.org'
+	client.port = 443
+	client.rest_scheme = 'https'
+	client.api_version = 'v0.0.43'
+	client.request_timeout = 25
+
+	client.set_cluster_url()
+
+	result = client.get_accounting_job_status(18500)
+
+	assert result is not None
+	assert result['state'] == 'SUCCESS'
+
+	assert calls[0]['url'] == (
+		'https://cluster.example.org:443/'
+		'slurmdb/v0.0.43/job/18500'
+	)
+
+	assert calls[0]['timeout'] == 25
+
+
+def test_default_slurm_connection_configuration():
+
+	client = slurm_client.SlurmJobManager()
+
+	assert client.api_version == 'v0.0.36'
+	assert client.rest_scheme == 'http'
+	assert client.request_timeout == 10
+	assert client.port == 6820
+	assert client.cluster_account == ''
+	assert client.cluster_queue == ''	
+	
+@pytest.mark.parametrize(
+	'partition,account',
+	[
+		('', ''),
+		('compute', ''),
+		('', 'caesar-project'),
+		('compute', 'caesar-project')
+	]
+)
+def test_legacy_slurm_scheduling_options(partition, account):
+
+	client = slurm_client.SlurmJobManager()
+
+	client.username = 'caesar'
+	client.cluster_queue = partition
+	client.cluster_account = account
+	client.cluster_batch_workdir = '/cluster/batchlogs'
+
+	client.app_jobdir = '/storage/jobs'
+	client.app_datadir = '/storage/data'
+	client.app_modeldir = '/storage/models'
+
+	client.cluster_jobdir = '/cluster/jobs'
+	client.cluster_datadir = '/cluster/data'
+	client.cluster_modeldir = '/cluster/models'
+
+	payload = client.create_job(
+		image='/cluster/containers/test.sif',
+		job_args='--inputfile=/storage/data/test.fits',
+		inputfile='/storage/data/test.fits',
+		job_name='testjob',
+		job_outdir='/storage/jobs/testjob',
+		job_run_opts={
+			'ncores': 2,
+			'nproc': 1
+		}
+	)
+
+	assert payload is not None
+
+	job = json.loads(payload)['job']
+
+	assert job['cpus_per_task'] == 2
+	assert job['tasks'] == 1
+
+	if partition:
+		assert job['partition'] == partition
+	else:
+		assert 'partition' not in job
+
+	if account:
+		assert job['account'] == account
+	else:
+		assert 'account' not in job	
