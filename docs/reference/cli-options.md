@@ -123,7 +123,11 @@ These options configure the Slurm execution integration used by the web applicat
 | `--slurm_host` | Slurm REST service hostname | `localhost` |
 | `--slurm_port` | Slurm REST service port | `6820` |
 | `--slurm_batch_workdir` | Directory for Slurm batch logs | `/opt/slurm/batchlogs/caesar-rest` |
-| `--slurm_queue` | Slurm partition or queue | `normal` |
+| `--slurm_api_version` | Slurm controller and accounting REST API version | `v0.0.36` |
+| `--slurm_rest_scheme` | Slurm REST transport protocol (`http` or `https`) | `http` |
+| `--slurm_request_timeout` | Slurm REST HTTP request timeout in seconds | `10` |
+| `--slurm_queue` | Target Slurm partition (empty uses cluster default) | Empty |
+| `--slurm_account` | Slurm accounting account (empty uses cluster default) | Empty |
 | `--slurm_jobdir` | Job directory as visible from the Slurm environment | `/mnt/storage/jobs` |
 | `--slurm_datadir` | Data directory as visible from the Slurm environment | `/mnt/storage/data` |
 | `--slurm_modeldir` | Model directory as visible from the Slurm environment | `/mnt/storage/models` |

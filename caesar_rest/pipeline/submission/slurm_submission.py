@@ -15,38 +15,101 @@ from caesar_rest.pipeline.submission.identity_reconciliation import attempt_comm
 _JOB_NAME = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 
 
-def build_v2_slurm_payload(assets, job_name, batch_workdir, cpus_per_task=1,
-		tasks=1, python_executable='/usr/bin/python3'):
+def build_v2_slurm_payload(
+		assets,
+		job_name,
+		batch_workdir,
+		cpus_per_task=1,
+		tasks=1,
+		python_executable='/usr/bin/python3',
+		partition='',
+		account=''):
 	"""Return a single sequential prepare/execute Slurm REST payload.
 
-	Both steps run only after verifying the isolated worker checksum. Failure
-	of prepare stops execution via the shell's errexit flag.
+	Both steps run only after verifying the isolated worker checksum.
+	Failure of prepare stops execution via the shell's errexit flag.
 	"""
+
+	# - Validate worker assets
 	if not isinstance(assets, dict) or assets.get('version') != 2:
 		raise manager.PipelineError('Invalid V2 preparation assets', 409)
+
+	# - Validate job name
 	if not isinstance(job_name, str) or not _JOB_NAME.fullmatch(job_name):
 		raise manager.PipelineError('Invalid V2 Slurm job name', 409)
-	if (not isinstance(batch_workdir, str) or not batch_workdir.startswith('/')
-			or '\x00' in batch_workdir or '\n' in batch_workdir or '\r' in batch_workdir):
-		raise manager.PipelineError('Invalid batch working directory', 503)
-	if type(cpus_per_task) is not int or cpus_per_task < 1 or type(tasks) is not int or tasks < 1:
-		raise manager.PipelineError('Invalid Slurm resource request', 409)
+
+	# - Validate working directory
+	if (
+		not isinstance(batch_workdir, str)
+		or not batch_workdir.startswith('/')
+		or '\x00' in batch_workdir
+		or '\n' in batch_workdir
+		or '\r' in batch_workdir
+	):
+		raise manager.PipelineError(
+			'Invalid batch working directory', 503
+		)
+
+	# - Validate resource request
+	if (
+		type(cpus_per_task) is not int
+		or cpus_per_task < 1
+		or type(tasks) is not int
+		or tasks < 1
+	):
+		raise manager.PipelineError(
+			'Invalid Slurm resource request', 409
+		)
+
+	# - Validate deployment scheduling options
+	if not isinstance(partition, str) or not isinstance(account, str):
+		raise manager.PipelineError(
+			'Invalid Slurm scheduling configuration', 503
+		)
+
+	# - Build standalone worker commands
 	try:
 		verify, prepare, execute = worker_slurm.worker_commands(
-			assets['workspace_cluster'], assets['staging_spec_cluster'],
-			assets['execution_spec_cluster'], assets['worker_cluster'],
-			assets['worker_sha256'], python_executable=python_executable)
+			assets['workspace_cluster'],
+			assets['staging_spec_cluster'],
+			assets['execution_spec_cluster'],
+			assets['worker_cluster'],
+			assets['worker_sha256'],
+			python_executable=python_executable
+		)
+
 	except (KeyError, ValueError, TypeError) as exc:
-		raise manager.PipelineError('Invalid V2 worker assets', 409) from exc
+		raise manager.PipelineError(
+			'Invalid V2 worker assets', 409
+		) from exc
+
+	# - Build job properties
+	job = {
+		'name': job_name,
+		'environment': {
+			'PATH': '/bin:/usr/bin/:/usr/local/bin/'
+		},
+		'current_working_directory': batch_workdir,
+		'cpus_per_task': cpus_per_task,
+		'tasks': tasks
+	}
+
+	# - Add optional deployment scheduling properties
+	if partition:
+		job['partition'] = partition
+
+	if account:
+		job['account'] = account
+
+	# - Serialize Slurm REST payload
 	return json.dumps({
-		'script': '#!/bin/bash\nset -e\n' + verify + '\n' + prepare + '\n' + execute + '\n',
-		'job': {
-			'name': job_name,
-			'environment': {'PATH': '/bin:/usr/bin/:/usr/local/bin/'},
-			'current_working_directory': batch_workdir,
-			'cpus_per_task': cpus_per_task,
-			'tasks': tasks
-		}
+		'script': (
+			'#!/bin/bash\nset -e\n'
+			+ verify + '\n'
+			+ prepare + '\n'
+			+ execute + '\n'
+		),
+		'job': job
 	})
 
 
@@ -98,8 +161,11 @@ def submit_claimed_v2(prepared, slurm_manager, job_name, cpus_per_task=1,
 			slurm_manager.cluster_batch_workdir,
 			cpus_per_task=cpus_per_task,
 			tasks=tasks,
-			python_executable=python_executable
-		)
+			python_executable=python_executable,
+			partition=slurm_manager.cluster_queue,
+			account=slurm_manager.cluster_account
+		)		
+		
 	except manager.PipelineError:
 		raise
 	except Exception as exc:

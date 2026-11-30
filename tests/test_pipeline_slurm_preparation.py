@@ -72,9 +72,21 @@ class SlurmPayloadTests(unittest.TestCase):
 		mgr = Mock()
 		mgr.check_submit_vars.return_value = 0
 		mgr.cluster_batch_workdir = '/cluster/batchlogs'
+		mgr.cluster_queue = 'compute'
+		mgr.cluster_account = 'caesar-project'		
 		body = json.loads(build_preparation_job(mgr, 'test_123',
 			'/jobs/job_123/staging_spec.json', '/jobs/job_123', '/opt/stage.py'))
 		self.assertEqual(body['job']['name'], 'test_123')
 		self.assertEqual(body['job']['current_working_directory'], '/cluster/batchlogs')
+		self.assertEqual(
+			body['job']['partition'],
+			'compute'
+		)
+
+		self.assertEqual(
+			body['job']['account'],
+			'caesar-project'
+		)
+				
 		self.assertIn('set -e', body['script'])
 		self.assertNotIn('singularity', body['script'])

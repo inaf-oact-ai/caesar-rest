@@ -23,7 +23,9 @@ def _prepared():
 
 class Scheduler:
 	cluster_batch_workdir = '/home/slurm'
-
+	cluster_queue = ''
+	cluster_account = ''
+	
 	def __init__(self, result):
 		self.result = result
 		self.calls = []
@@ -250,3 +252,61 @@ def test_scheduler_exception_failure_recording_fails(
 		)
 
 	assert len(scheduler.calls) == 1
+	
+@pytest.mark.parametrize(
+	'partition,account',
+	[
+		('', ''),
+		('compute', ''),
+		('', 'caesar-project'),
+		('compute', 'caesar-project')
+	]
+)
+def test_v2_slurm_scheduling_options(partition, account):
+
+	payload = json.loads(
+		submission.build_v2_slurm_payload(
+			_prepared()['assets'],
+			'pipeline1',
+			'/home/slurm',
+			partition=partition,
+			account=account
+		)
+	)
+
+	job = payload['job']
+
+	if partition:
+		assert job['partition'] == partition
+	else:
+		assert 'partition' not in job
+
+	if account:
+		assert job['account'] == account
+	else:
+		assert 'account' not in job	
+		
+def test_v2_submission_propagates_scheduling_options(events):
+
+	scheduler = Scheduler({
+		'job_id': 123,
+		'errors': []
+	})
+
+	scheduler.cluster_queue = 'compute'
+	scheduler.cluster_account = 'caesar-project'
+
+	submission.submit_claimed_v2(
+		_prepared(),
+		scheduler,
+		'pipeline1'
+	)
+
+	assert len(scheduler.calls) == 1
+
+	job = scheduler.calls[0]['job']
+
+	assert job['partition'] == 'compute'
+	assert job['account'] == 'caesar-project'
+	
+			

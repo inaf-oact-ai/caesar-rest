@@ -40,7 +40,9 @@ def _prepared(token='a' * 32):
 
 class Scheduler:
 	cluster_batch_workdir = '/home/slurm'
-
+	cluster_queue = ''
+	cluster_account = ''
+	
 	def __init__(self, reply):
 		self.reply = reply
 		self.calls = 0

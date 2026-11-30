@@ -15,6 +15,8 @@ import logging
 import numpy as np
 import pprint
 import errno
+import re
+import math
 
 # - Import additional modules
 import requests
@@ -39,14 +41,17 @@ class SlurmJobManager(object):
 	
 	def __init__(self):
 	
-		# - Options to be set
+		# - Connection and authentication options
 		self.host= ''
 		self.port= 6820
+		self.api_version= 'v0.0.36'
+		self.rest_scheme= 'http'
 		self.username= ''
-		self.keyfile= '' # Path of Slurm REST key file, e.g. /etc/slurm/jwt.key
-		
+		self.keyfile= ''	 # Path of Slurm REST key file, e.g. /etc/slurm/jwt.key
+	
 		# - Options to be set for job submission
 		self.cluster_queue= ''
+		self.cluster_account= ''
 		self.cluster_batch_workdir= ''
 		self.cluster_jobdir= ''
 		self.cluster_datadir= ''
@@ -69,17 +74,49 @@ class SlurmJobManager(object):
 	##  CHECK/SET VARS
 	#############################
 	def set_cluster_url(self):
-		""" Set cluster url """
-		
-		self.cluster_url= 'http://' + self.host + ':' + str(self.port) + '/slurm/v0.0.36' 
+		"""Set the versioned Slurm controller REST URL."""
 
+		# - Validate REST scheme
+		if self.rest_scheme not in ('http', 'https'):
+			raise ValueError(
+				'Unsupported Slurm REST scheme: %s'
+				% self.rest_scheme
+			)
+
+		# - Validate REST API version
+		if (
+			not isinstance(self.api_version, str)
+			or not re.fullmatch(
+				r'v[0-9]+\.[0-9]+\.[0-9]+',
+				self.api_version
+			)
+		):
+			raise ValueError(
+				'Invalid Slurm REST API version: %s'
+				% self.api_version
+			)
+
+		# - Validate REST port
+		if type(self.port) is not int or not 1 <= self.port <= 65535:
+			raise ValueError('Invalid Slurm REST port')
+
+		# - Build controller REST URL
+		#self.cluster_url= 'http://' + self.host + ':' + str(self.port) + '/slurm/v0.0.36' 
+		self.cluster_url= '%s://%s:%d/slurm/%s' % (
+			self.rest_scheme,
+			self.host,
+			self.port,
+			self.api_version
+		)	
+	
 
 	def check_submit_vars(self):
 		""" Check mandatory vars to be set before submitting a job """
 
-		if self.cluster_queue=="":
-			logger.warn("Empty cluster queue given, check given app options!")
-			return -1
+		# - Remove this check, so job submission payload will omit partition, letting Slurm apply its defaults. 
+		#if self.cluster_queue=="":
+		#	logger.warn("Empty cluster queue given, check given app options!")
+		#	return -1
 
 		if self.cluster_batch_workdir=="":
 			logger.warn("Slurm cluster batch workdir not given...setting it to /home/%s ..." % self.username)
@@ -134,9 +171,32 @@ class SlurmJobManager(object):
 			logger.warn("Slurm key file %s not existing on filesystem!" % self.keyfile)
 			return -1
 
-		
-		# - Set cluster url
-		self.set_cluster_url()
+		# - Validate HTTP request timeout
+		if (
+			type(self.request_timeout) not in (int, float)
+			or not math.isfinite(self.request_timeout)
+			or self.request_timeout <= 0
+		):
+			logger.error(
+				'Invalid Slurm REST request timeout'
+			)
+			return -1
+
+		# - Set cluster REST URL
+		try:
+			self.set_cluster_url()
+
+		except ValueError as e:
+			logger.error(
+				'Invalid Slurm REST configuration (err=%s)'
+				% str(e)
+			)
+			return -1
+
+		logger.info(
+			'Slurm controller REST URL: %s'
+			% self.cluster_url
+		)
 
 		# - Read private key
 		if self.read_key()<0:
@@ -700,33 +760,44 @@ class SlurmJobManager(object):
 			elif preparation_mode == 'prepare_then_execute_container':
 				script += worker_execute_cmd + '\n'
 
-		
 		logger.info("Slurm script: %s" % script, action="submitjob")
-
+	
 		#############################
 		###   CREATE JOB BODY
 		#############################
-		#  NB: See other options @ https://slurm.schedmd.com/rest_api.html#v0.0.36_job_properties
-
-		# - Set job out log file
-		job_logfile= job_outdir + "/job_" + job_name + ".log"
-
-		# - Create job object
+		# - Create Slurm job object
+		#   See options @ https://slurm.schedmd.com/rest_api.html#v0.0.36_job_properties
 		#   NB: This is the minimal options needed. The environment field seems mandatory contrarily to what specified in the doc.
 		job_data_obj= {}
+
 		job_data_obj["script"]= script
+
 		job_data_obj["job"]= {
 			"name": job_name,
-			"environment": {"PATH":"/bin:/usr/bin/:/usr/local/bin/"},
-		#	"partition": self.cluster_queue, ## NB: commented for the moment, as suspected to be bugged in slurm
-      "current_working_directory": self.cluster_batch_workdir, # this is somewhat needed otherwise slurm tries to write to / and get a permission output error
-		#	"current_working_directory": job_outdir,
-		# "standard_out": job_logfile,
-		# "standard_error": job_logfile,
-		#	"tasks_per_node": ncores,
+			"environment": {
+				"PATH": "/bin:/usr/bin/:/usr/local/bin/"
+			},
+			"current_working_directory": self.cluster_batch_workdir,
 			"cpus_per_task": nthreads,
 			"tasks": nproc
 		}
+
+		# - Set target Slurm partition, if configured
+		#   Check if bugged in slurm
+		if self.cluster_queue:
+			job_data_obj["job"]["partition"]= self.cluster_queue
+
+		# - Set Slurm accounting account, if configured
+		if self.cluster_account:
+			job_data_obj["job"]["account"]= self.cluster_account
+
+		# - Set Slurm std out/err files
+		#job_logfile= job_outdir + "/job_" + job_name + ".log"
+		#job_data_obj["job"]["standard_out"]= job_logfile
+		#job_data_obj["job"]["standard_error"]= job_logfile
+		
+		# - Set Slurm tasks per node
+		#job_data_obj["job"]["tasks_per_node"]= ncores
 
 		# - Convert dict to string
 		job_data= ""
@@ -882,9 +953,10 @@ class SlurmJobManager(object):
 			'X-SLURM-USER-TOKEN': self.token
 		}
 
-		# - The configured controller URL ends with /slurm/v0.0.36.
+		# - The configured controller URL usually ends with /slurm/v0.0.36.
 		# - SlurmDB uses the same server with /slurmdb/v0.0.36.
-		controller_suffix = '/slurm/v0.0.36'
+		#   Derive the SlurmDB REST endpoint from the configured controller endpoint.
+		controller_suffix= '/slurm/%s' % self.api_version
 
 		if not self.cluster_url.endswith(controller_suffix):
 			logger.warn(
@@ -893,10 +965,13 @@ class SlurmJobManager(object):
 			)
 			return None
 
-		base_url = self.cluster_url[:-len(controller_suffix)]
-		url = (
+		base_url= self.cluster_url[:-len(controller_suffix)]
+
+		url= (
 			base_url +
-			'/slurmdb/v0.0.36/job/' +
+			'/slurmdb/' +
+			self.api_version +
+			'/job/' +
 			job_id_str
 		)
 
