@@ -45,13 +45,38 @@ def get_run(db, owner, pipeline_id, node_id, run_id):
 	return run
 
 def public_artifacts(run):
-	"""Return stable indices without leaking server paths."""
-	items = run.get('artifacts') or []
-	return [{'index': index, **{
-		key: artifact[key] for key in ('name', 'relative_path', 'type', 'role', 'size_bytes')
-		if key in artifact
-	}} for index, artifact in enumerate(items)]
+	"""Return stable artifact identities without exposing server paths.
 
+	Directory metadata enables selective member discovery without
+	expanding individual directory members into the artifact registry.
+
+	Preserve the existing regular-file representation when optional
+	artifact kind and directory metadata are not present.
+	"""
+	items = run.get('artifacts') or []
+
+	public_fields = (
+		'name',
+		'relative_path',
+		'type',
+		'role',
+		'size_bytes',
+		'kind',
+		'file_count',
+		'directory_count'
+	)
+
+	return [
+		{
+			'index': index,
+			**{
+				key: artifact[key]
+				for key in public_fields
+				if key in artifact
+			}
+		}
+		for index, artifact in enumerate(items)
+	]
 
 def _safe_parts(relative):
 	if not isinstance(relative, str) or not relative.startswith('results/'):

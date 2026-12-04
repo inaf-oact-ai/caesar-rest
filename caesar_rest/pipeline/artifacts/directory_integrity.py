@@ -37,15 +37,24 @@ def _read_sidecar(base, filename, limit):
 
 def verify_directory_manifest(base, index, record, max_entries=100000,
 		max_bytes=1024 * 1024 * 1024 * 1024, max_depth=16,
-		max_manifest_bytes=32 * 1024 * 1024):
+		max_manifest_bytes=32 * 1024 * 1024, *, include_entries=False):
 	"""Verify retained artifact metadata and manifest without hashing file contents.
 
 	Full byte-level verification is deferred to V2 private-copy staging.
 	This check does not prove that the retained source bytes are unchanged.
+
+	When include_entries is enabled, return the entries from the exact
+	manifest payload whose checksum and metadata have been verified.
+	Callers can use these entries for bounded, selective member access.
+
+	The default return representation remains backward compatible.
 	"""
 	if type(index) is not int or index < 0 or not isinstance(record, dict):
 		raise DirectoryIntegrityError('Invalid directory artifact identity')
 
+	if type(include_entries) is not bool:
+		raise DirectoryIntegrityError('Invalid manifest entry inclusion setting')
+		
 	name = '%04d' % index
 	manifest_name = name + '.manifest.json'
 
@@ -100,6 +109,16 @@ def verify_directory_manifest(base, index, record, max_entries=100000,
 
 		validate_expected({'manifest_entries': entries}, 'directory')
 
+		# Enforce the same directory-depth semantics used during retention.
+		# Root-level files have directory depth zero; directory entries
+		# include their own final directory component.
+		for entry in entries:
+			parts = entry['path'].rstrip('/').split('/')
+			depth = len(parts) if entry['kind'] == 'directory' else len(parts) - 1
+
+			if depth > max_depth:
+				raise DirectoryIntegrityError('Directory manifest depth limit exceeded')
+
 		file_count = sum(entry['kind'] == 'file' for entry in entries)
 		directory_count = len(entries) - file_count
 		total_size = sum(entry.get('size_bytes', 0) for entry in entries)
@@ -121,13 +140,20 @@ def verify_directory_manifest(base, index, record, max_entries=100000,
 		finally:
 			os.close(parent_fd)
 
-		return {
+		result = {
 			'verified': True,
 			'index': index,
 			'size_bytes': total_size,
 			'file_count': file_count,
 			'directory_count': directory_count
 		}
+
+		# Expose only entries from the already verified manifest payload.
+		# Do not reopen or independently parse the sidecar in callers.
+		if include_entries:
+			result['manifest_entries'] = entries
+
+		return result
 
 	except (OSError, ValueError, UnicodeError, TypeError, KeyError) as exc:
 		if isinstance(exc, DirectoryIntegrityError):

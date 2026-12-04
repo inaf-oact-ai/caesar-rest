@@ -50,8 +50,24 @@ class Config(object):
 	KUBE_KEYFILE= ''
 	KUBE_CERTAUTHFILE= ''
 
-	# - SLURM options
+	#============================
+	#    SLURM OPTIONS
+	#============================
 	SLURM_KEYFILE= ''
+	
+	# - Slurm authentication options
+	SLURM_TOKEN_FILE= ''
+	SLURM_TOKEN_LIFESPAN= 3600
+	SLURM_TOKEN_REFRESH_MARGIN= 120
+
+	# - Slurm SSH token provider options
+	SLURM_SSH_HOST= ''
+	SLURM_SSH_PORT= 22
+	SLURM_SSH_USER= ''
+	SLURM_SSH_KEY= ''
+	SLURM_SSH_KNOWN_HOSTS= '~/.ssh/known_hosts'
+	SLURM_SSH_TIMEOUT= 15	
+	
 	SLURM_QUEUE= '' # 'normal'
 	SLURM_ACCOUNT= ''
 	SLURM_USER= 'cirasa'

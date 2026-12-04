@@ -15,6 +15,7 @@ from caesar_rest.pipeline.artifacts import access as artifact_access
 from caesar_rest.pipeline.artifacts import resolver as artifact_resolver
 from caesar_rest.pipeline.artifacts import retention
 from caesar_rest.pipeline.artifacts import directory_resolver
+from caesar_rest.pipeline.artifacts import directory_members
 from caesar_rest.pipeline import readiness as pipeline_readiness
 from caesar_rest.pipeline import scientific_readiness as pipeline_scientific_readiness
 from caesar_rest.pipeline import bulk_planning
@@ -73,6 +74,49 @@ def send_artifact_file(fileobj, filename, mime):
 		attachment_filename=filename,
 		mimetype=mime
 	)
+
+
+def _directory_member_verification_limits():
+	"""Return trusted directory verification limits for member access."""
+	return {
+		'max_entries': current_app.config.get(
+			'PIPELINE_ARTIFACT_RETENTION_MAX_DIRECTORY_ENTRIES',
+			100000
+		),
+		'max_bytes': current_app.config.get(
+			'PIPELINE_ARTIFACT_RETENTION_MAX_DIRECTORY_BYTES',
+			1024 * 1024 * 1024 * 1024
+		),
+		'max_depth': current_app.config.get(
+			'PIPELINE_ARTIFACT_RETENTION_MAX_DIRECTORY_DEPTH',
+			16
+		)
+	}
+
+
+def _directory_member_integer_argument(name, default):
+	"""Parse one unambiguous nonnegative integer query argument."""
+	values = request.args.getlist(name)
+
+	if not values:
+		return default
+
+	if len(values) != 1:
+		raise manager.PipelineError('Duplicate query argument: ' + name, 400)
+
+	value = values[0]
+
+	# Bound parsing independently of the subsequent service-level
+	# validation of offsets and page sizes.
+	if (
+		not value
+		or len(value) > 10
+		or not value.isascii()
+		or not value.isdecimal()
+	):
+		raise manager.PipelineError('Invalid query argument: ' + name, 400)
+
+	return int(value)
 
 ############################################
 ###      ROUTES
@@ -502,8 +546,111 @@ def download_run_artifact(pipeline_id, node_id, run_id, index):
 	
 
 ############################################
-###      PIPELINE ARTIFACT DOWNLOAD BY NAME / PATH
+###      PIPELINE DIRECTORY MEMBER ACCESS
 ############################################
+
+@pipeline_bp.route(
+	'/pipelines/<pipeline_id>/nodes/<node_id>/runs/<run_id>/artifacts/<int:index>/members',
+	methods=['GET']
+)
+@custom_require_login
+def list_run_directory_members(pipeline_id, node_id, run_id, index):
+	"""List verified manifest entries for one explicit retained directory."""
+
+	def action(owner):
+		offset = _directory_member_integer_argument('offset', 0)
+
+		limit = _directory_member_integer_argument(
+			'limit',
+			directory_members.DEFAULT_MEMBER_PAGE_SIZE
+		)
+
+		result = directory_members.list_directory_members(
+			mongo.db,
+			owner,
+			pipeline_id,
+			node_id,
+			run_id,
+			index,
+			current_app.config.get('PIPELINE_ARTIFACT_RETENTION_ROOT') or '',
+			offset=offset,
+			limit=limit,
+			**_directory_member_verification_limits()
+		)
+
+		response = jsonify(result)
+
+		# Scientific artifact inventories are owner-scoped information.
+		# Do not permit storage in shared intermediary caches.
+		response.headers['Cache-Control'] = 'private, no-store'
+
+		return response
+
+	return invoke(action)
+
+
+@pipeline_bp.route(
+	'/pipelines/<pipeline_id>/nodes/<node_id>/runs/<run_id>/artifacts/<int:index>/member',
+	methods=['GET']
+)
+@custom_require_login
+def download_run_directory_member(pipeline_id, node_id, run_id, index):
+	"""Download one integrity-verified member of an explicit retained directory."""
+
+	def action(owner):
+		paths = request.args.getlist('path')
+
+		if len(paths) != 1:
+			raise manager.PipelineError(
+				'Exactly one directory member path is required', 400
+			)
+
+		# Flask has already decoded the query argument. Do not decode
+		# it a second time or normalize the requested member identity.
+		stream, filename, mime, metadata = directory_members.open_directory_member(
+			mongo.db,
+			owner,
+			pipeline_id,
+			node_id,
+			run_id,
+			index,
+			current_app.config.get('PIPELINE_ARTIFACT_RETENTION_ROOT') or '',
+			member_path=paths[0],
+			**_directory_member_verification_limits()
+		)
+
+		try:
+			response = send_artifact_file(stream, filename, mime)
+
+			# Preserve integrity provenance in the binary response.
+			# The explicit request URL identifies the parent artifact
+			# and logical member path.
+			response.headers['X-Artifact-Manifest-SHA256'] = (
+				metadata['artifact']['manifest_sha256']
+			)
+
+			response.headers['X-Artifact-Member-SHA256'] = (
+				metadata['member']['sha256']
+			)
+
+			response.headers['X-Artifact-Member-Size'] = str(
+				metadata['member']['size_bytes']
+			)
+
+			response.headers['X-Content-Type-Options'] = 'nosniff'
+			response.headers['Cache-Control'] = 'private, no-store'
+
+			return response
+
+		except Exception:
+			stream.close()
+			raise
+
+	return invoke(action)
+
+##########################################################
+###      PIPELINE ARTIFACT DOWNLOAD BY NAME / PATH
+##########################################################
 def _download_named_run_artifact(
 	owner, 
 	pipeline_id, 

@@ -1,6 +1,13 @@
 # Web application in production
 
-CAESAR-REST can be deployed behind Nginx using uWSGI and a Unix-domain socket. Nginx provides the public HTTPS endpoint, while uWSGI serves the Flask application locally. This guide also explains how to enable Keycloak/OpenID Connect (OIDC) authentication and configure the Python TLS trust required for communication with the identity provider.
+CAESAR-REST can be deployed behind Nginx using uWSGI and a Unix-domain
+socket. Nginx provides the public HTTPS endpoint, while uWSGI serves
+the Flask application locally.
+
+This guide also explains how to configure Slurm execution
+authentication, enable Keycloak/OpenID Connect (OIDC) authentication,
+and configure the Python TLS trust required for communication with
+external HTTPS services.
 
 The paths, hostnames, service names and ports below are **deployment examples**. Substitute your actual values and verify the WSGI entry point and application startup options against the installed CAESAR-REST version. The repository's older `config/uwsgi/` examples are retained as historical references; in particular, do not copy their Python 2.7 paths into a current deployment. For Keycloak installation, TLS certificate issuance, realm and OIDC client setup, see [Keycloak and OpenID Connect authentication](authentication.md).
 
@@ -69,6 +76,234 @@ The `PYARGS` variable contains command-line options intended for CAESAR-REST, ra
 The launcher uses `exec` to replace the Bash process with uWSGI, allowing systemd to supervise the server directly.
 
 The Unix socket must match the Nginx `uwsgi_pass` directive in Section 4. Its parent directory must exist, and its ownership and permissions must allow the Nginx worker to connect. The example uses socket mode `666`, matching the tested deployment; for shared production hosts, prefer `660` with appropriate group permissions and restricted directory access.
+
+### Configure Slurm execution and authentication
+
+When using Slurm as the execution backend, configure the scheduler
+connection, authentication credentials, and cluster-visible storage
+paths in `launch_app.sh`.
+
+Add the following options after the existing `PYARGS` assignments
+and before the command that starts uWSGI.
+
+#### Slurm connection and execution settings
+
+For example:
+
+```bash
+# - Slurm execution backend
+SLURM_HOST="slurm.cluster.example.org"
+SLURM_PORT=443
+SLURM_API_VERSION="v0.0.37"
+SLURM_REST_SCHEME="https"
+SLURM_REQUEST_TIMEOUT=30
+SLURM_USER="caesar"
+
+# - Slurm scheduling options
+SLURM_QUEUE=""
+SLURM_ACCOUNT=""
+
+# - Cluster-visible storage paths
+SLURM_BATCH_WORKDIR="/storage/caesar-rest/slurm/logs"
+SLURM_JOB_DIR="/storage/caesar-rest/jobs"
+SLURM_DATA_DIR="/storage/caesar-rest/data"
+SLURM_MODEL_DIR="/storage/caesar-rest/models"
+
+# - Slurm application arguments
+PYARGS="$PYARGS --job_scheduler=slurm"
+PYARGS="$PYARGS --slurm_host=$SLURM_HOST"
+PYARGS="$PYARGS --slurm_port=$SLURM_PORT"
+PYARGS="$PYARGS --slurm_api_version=$SLURM_API_VERSION"
+PYARGS="$PYARGS --slurm_rest_scheme=$SLURM_REST_SCHEME"
+PYARGS="$PYARGS --slurm_request_timeout=$SLURM_REQUEST_TIMEOUT"
+PYARGS="$PYARGS --slurm_user=$SLURM_USER"
+PYARGS="$PYARGS --slurm_queue=$SLURM_QUEUE"
+PYARGS="$PYARGS --slurm_account=$SLURM_ACCOUNT"
+PYARGS="$PYARGS --slurm_batch_workdir=$SLURM_BATCH_WORKDIR"
+PYARGS="$PYARGS --slurm_jobdir=$SLURM_JOB_DIR"
+PYARGS="$PYARGS --slurm_datadir=$SLURM_DATA_DIR"
+PYARGS="$PYARGS --slurm_modeldir=$SLURM_MODEL_DIR"
+```
+
+The hostname, API version, connection protocol, storage paths,
+partition, and accounting account must match the target Slurm
+installation.
+
+The cluster-visible storage paths must refer to the same underlying
+scientific data and job directories configured for the REST
+application.
+
+For example, if the application and cluster access the same
+shared filesystem through different mount points, the application
+launcher may contain:
+
+```bash
+PYARGS="$PYARGS --datadir=/opt/caesar-rest/data"
+PYARGS="$PYARGS --jobdir=/opt/caesar-rest/jobs"
+PYARGS="$PYARGS --modeldir=/opt/caesar-rest/models"
+```
+
+while the Slurm environment accesses the corresponding directories
+through `/storage/caesar-rest/`.
+
+These paths are illustrative and must resolve to the same underlying
+data. They must not refer to independent copies of the scientific
+directories.
+
+When possible, using identical mount paths on the application
+and cluster hosts simplifies deployment and container configuration.
+
+For Pipeline V2 deployments, also configure the persistent
+artifact-retention paths as described in
+[Pipeline artifact retention](artifact-retention.md).
+
+See [Slurm deployment](slurm.md) for the complete scheduler
+configuration and shared storage requirements.
+
+#### Select the Slurm authentication credentials
+
+CAESAR-REST automatically selects the authentication provider
+according to the configured credentials:
+
+1. A specified JWT signing key takes precedence.
+2. If no signing key is specified, an explicitly configured
+   token file is used.
+3. If neither is specified, JWTs are obtained through SSH.
+
+Choose one of the following authentication configurations.
+
+##### Option A: Local JWT signing
+
+For a trusted Slurm installation where CAESAR-REST is authorized
+to access the HS256 signing key, add:
+
+```bash
+# - Local Slurm JWT signing
+SLURM_KEYFILE="/SECURE/PATH/slurm_jwt_hs256.key"
+
+PYARGS="$PYARGS --slurm_keyfile=$SLURM_KEYFILE"
+```
+
+Existing installations using this option do not require changes
+to their authentication configuration.
+
+The cluster signing key must be protected against unauthorized
+access.
+
+##### Option B: SSH-based token acquisition
+
+For an external Slurm cluster where the signing key remains
+under the control of the cluster administrator, add:
+
+```bash
+# - SSH frontend connection
+SLURM_SSH_HOST="frontend.cluster.example.org"
+SLURM_SSH_PORT=22
+SLURM_SSH_USER="$SLURM_USER"
+SLURM_SSH_KEY="/home/caesar/.ssh/id_ed25519_slurm"
+SLURM_SSH_KNOWN_HOSTS="/home/caesar/.ssh/known_hosts"
+SLURM_SSH_TIMEOUT=15
+
+# - JWT lifecycle
+SLURM_TOKEN_LIFESPAN=3600
+SLURM_TOKEN_REFRESH_MARGIN=120
+
+# - SSH authentication arguments
+PYARGS="$PYARGS --slurm_ssh_host=$SLURM_SSH_HOST"
+PYARGS="$PYARGS --slurm_ssh_port=$SLURM_SSH_PORT"
+PYARGS="$PYARGS --slurm_ssh_user=$SLURM_SSH_USER"
+PYARGS="$PYARGS --slurm_ssh_key=$SLURM_SSH_KEY"
+PYARGS="$PYARGS --slurm_ssh_known_hosts=$SLURM_SSH_KNOWN_HOSTS"
+PYARGS="$PYARGS --slurm_ssh_timeout=$SLURM_SSH_TIMEOUT"
+PYARGS="$PYARGS --slurm_token_lifespan=$SLURM_TOKEN_LIFESPAN"
+PYARGS="$PYARGS --slurm_token_refresh_margin=$SLURM_TOKEN_REFRESH_MARGIN"
+```
+
+Do not include a nonempty `--slurm_keyfile` or
+`--slurm_token_file` argument in this configuration.
+
+CAESAR-REST connects to the SSH frontend as the configured
+Slurm user, obtains a JWT using `scontrol token`, and caches
+the token for subsequent REST operations.
+
+Tokens are renewed automatically on demand before expiration.
+
+The SSH frontend and the Slurm REST service may use different
+hostnames.
+
+The SSH private key and verified `known_hosts` file must be
+accessible to the operating-system account running uWSGI.
+
+For instructions on generating SSH credentials, configuring
+restricted remote access, and verifying the frontend host key,
+see [SSH-based token acquisition](slurm.md#ssh-based-token-acquisition).
+
+##### Option C: Externally issued JWT
+
+For manual testing or integration with an external
+credential-management service, add:
+
+```bash
+SLURM_TOKEN_FILE="/SECURE/PATH/slurm.token"
+
+PYARGS="$PYARGS --slurm_token_file=$SLURM_TOKEN_FILE"
+```
+
+Do not configure `--slurm_keyfile` when using this mechanism.
+
+The token file must contain a valid JWT for the configured
+Slurm user and must be replaced externally before another
+token is required.
+
+CAESAR-REST does not generate replacement tokens in this
+configuration.
+
+#### Verify authentication initialization
+
+At startup, CAESAR-REST validates the selected authentication
+provider and obtains an initial JWT.
+
+The application logs report the selected authentication provider.
+
+For local JWT signing:
+
+```text
+Slurm authentication mode: local_key
+```
+
+For externally issued JWT files:
+
+```text
+Slurm authentication mode: static_token
+```
+
+For SSH-based token acquisition:
+
+```text
+Slurm authentication mode: ssh
+```
+
+If the selected provider cannot obtain a usable token,
+application initialization fails.
+
+An invalid configured signing key does not trigger an
+automatic fallback to SSH authentication.
+
+When using multiple uWSGI workers, JWT caches are local to
+each process. Token acquisition and renewal are synchronized
+between threads within a process.
+
+The standalone job monitor must use consistent Slurm
+connection and authentication settings, as described in
+[Job monitoring](job-monitoring.md).
+
+Slurm execution authentication is independent of the
+Keycloak/OIDC authentication used to protect the public
+CAESAR-REST API.
+
+Do not store signing keys, SSH private keys, or externally
+issued JWTs in shared scientific storage or expose them
+through application logs.
 
 ### Run uWSGI as a systemd service
 
@@ -182,6 +417,22 @@ If your distribution uses `/etc/nginx/conf.d/`, use that configuration mechanism
 
 CAESAR-REST communicates with Keycloak over HTTPS to obtain OIDC metadata and perform authentication-related requests. When Keycloak uses an internal CA, install the independently verified public CA certificate into the trust store on the CAESAR-REST host as described in [the authentication guide](authentication.md). Never distribute the CA signing key or the server private key to application clients.
 
+The same Python TLS trust configuration may also be required when
+CAESAR-REST connects to a Slurm REST endpoint over HTTPS.
+
+If the Slurm endpoint uses a certificate issued by an institutional
+or private CA, install the independently verified public CA
+certificate in the trust store used by the application process.
+
+The Slurm REST client uses Python `requests` for HTTPS communication.
+
+Ensure that the CA bundle available to `requests` includes the
+trusted CA certificates. Do not disable certificate verification
+to work around an untrusted Slurm endpoint.
+
+The standalone job monitor must use the same appropriate TLS
+trust configuration when accessing that endpoint.
+
 ### Configure the `httplib2` CA bundle
 
 The CAESAR-REST OIDC dependency stack includes `flask-oidc-ex`, `oauth2client` and `httplib2`. In an observed deployment using `httplib2` 0.22.0, Python selected the `certifi` certificate bundle rather than the Ubuntu system CA bundle, resulting in `SSLCertVerificationError: unable to get local issuer certificate` even though system OpenSSL and `curl` worked.
@@ -248,12 +499,40 @@ Never disable TLS certificate verification as a production workaround. Install t
 
 ## 6. Verify the deployed web application
 
-1. Confirm that `sudo nginx -t` passes, the uWSGI service is active, and Nginx can connect to the Unix socket.
-2. Verify that the running uWSGI process received the expected application arguments, particularly `--aai`, `--secretfile` and `--openid_realm`, when authentication is enabled. Check the application startup logs without exposing client secrets or access tokens.
-3. Visit `https://server.example.org:8444/`, substituting the actual CAESAR-REST hostname, and verify the server certificate and page load.
-4. With `--aai` enabled, test browser login through Keycloak and the `/oidc_callback` return route.
-5. Obtain an access token using an authorized Keycloak client and call a protected API endpoint with `Authorization: Bearer ...`; verify that a request without a token is rejected.
-6. Confirm that users cannot access datasets or jobs owned by other users without authorization. See [authentication end-to-end verification](authentication.md#4-end-to-end-verification) for more detail.
+1. Confirm that `sudo nginx -t` passes, the uWSGI service is active,
+   and Nginx can connect to the Unix socket.
+2. Verify that the running uWSGI process received the expected
+   CAESAR-REST application arguments.
+3. For Slurm deployments, confirm that the selected REST hostname,
+   port, protocol, and API version match the intended scheduler.
+4. For Slurm deployments, confirm that the expected authentication
+   provider is selected and that application initialization succeeds.
+5. For SSH-based authentication, verify that the service account
+   can obtain JWT credentials without interactive authentication.
+6. Verify Slurm REST authentication and token renewal or replacement,
+   according to the selected provider, without exposing credentials
+   in application logs.
+7. Visit `https://server.example.org:8444/`, substituting the actual
+   CAESAR-REST hostname, and verify the server certificate and
+   page load.
+8. With `--aai` enabled, test browser login through Keycloak and
+   the `/oidc_callback` return route.
+9. With `--aai` enabled, obtain an access token using an authorized
+   Keycloak client and call a protected API endpoint with
+   `Authorization: Bearer ...`; verify that a request without a
+   token is rejected.
+10. When application authentication is enabled, confirm that users
+    cannot access datasets or jobs owned by other users without
+    authorization.
+11. Submit a small scientific test job and verify that the
+    configured execution backend receives the job.
+12. Confirm that the independent job monitor updates its execution
+    state and that the expected output products are accessible
+    through CAESAR-REST.
+
+See [authentication end-to-end verification](authentication.md#4-end-to-end-verification),
+[Slurm deployment](slurm.md), and
+[Job monitoring](job-monitoring.md) for further details.
 
 ## References
 
@@ -261,3 +540,5 @@ Never disable TLS certificate verification as a production workaround. Install t
 - [Keycloak and OpenID Connect authentication](authentication.md)
 - [uWSGI configuration example](https://github.com/inaf-oact-ai/caesar-rest/blob/devel/config/uwsgi/uwsgi.ini)
 - [Original README deployment instructions](../archive/ORIGINAL_README.md)
+- [Slurm deployment and authentication](slurm.md)
+- [Job monitoring service](job-monitoring.md)

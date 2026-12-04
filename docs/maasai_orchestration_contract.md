@@ -43,11 +43,14 @@ Paths are relative to the base URL.
 | `PUT` | `/pipelines/{pid}/nodes/{nid}/selection` | Compare-and-set preferred completed run |
 | `GET` | `/pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts` | Inspect registered outputs |
 | `GET` | `/pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/{index}` | Download a registered file from a specific run by stable index |
+| `GET` | `/pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/{index}/members` | List verified manifest entries of a retained directory artifact using pagination |
+| `GET` | `/pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/{index}/member?path={path}` | Retrieve one integrity-verified file from a retained directory artifact |
 | `GET` | `/pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/by-name/{name}` | Download a uniquely named file from an explicit run |
 | `GET` | `/pipelines/{pid}/nodes/{nid}/runs/selected/artifacts/by-name/{name}` | Download a uniquely named file from the currently selected run |
 | `GET` | `/pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/by-path?relative_path={path}` | Download an exact registered file from an explicit run |
 | `GET` | `/pipelines/{pid}/nodes/{nid}/runs/selected/artifacts/by-path?relative_path={path}` | Download an exact registered file from the selected run |
 | `GET` | `/pipelines/{pid}/nodes/{nid}/selected/artifacts/{name}` | Resolve selected-run file metadata without downloading |
+| `GET` | `/pipelines/{pid}/nodes/{nid}/selected/directories/{name}` | Resolve and verify a selected retained directory artifact |
 
 There is **no bulk-submit** endpoint and **no automatic scientific evaluator**. MAASAI submits each registered run individually, with explicit scheduling/concurrency policy.
 
@@ -63,11 +66,20 @@ For scientific experiment comparisons, MAASAI SHOULD:
 
 1. Use explicit `run_id` values for all evaluation requests.
 2. Retrieve each candidate run's registered artifact inventory.
-3. Download uniquely named QA products using `by-name`.
-4. Download individual members of repeated artifact families using
-   `by-path` or their registered numeric indices.
-5. Preserve the concrete run and artifact identifiers used for evaluation.
-6. Select a preferred run only after the comparison is complete.
+3. Download uniquely named registered QA products using `by-name`.
+4. Download individual registered files belonging to repeated
+   artifact families using `by-path` or their numeric indices.
+5. Identify retained directory artifacts that may contain relevant
+   scientific evidence.
+6. Inspect their verified directory manifests using the `members`
+   endpoint.
+7. Select and retrieve relevant individual files using the `member`
+   endpoint, subject to client-side retrieval budgets.
+8. Independently verify retrieved directory-member contents against
+   their manifest metadata.
+9. Preserve the concrete run, artifact, manifest, and member
+   identities used for evaluation.
+10. Select a preferred run only after the comparison is complete.
 
 The `selected` alias is a late-bound convenience reference and may
 resolve to a different run after a selection update.
@@ -75,9 +87,26 @@ resolve to a different run after a selection update.
 An artifact name that matches multiple registered files is ambiguous
 and returns HTTP `409`.
 
-The download endpoints support registered regular files only.
-Scientific directory artifacts remain accessible through the managed
-downstream-binding mechanism, not general HTTP directory download.
+The standard artifact download endpoints support registered
+regular-file artifacts.
+
+Individual files contained in registered retained directory
+artifacts can be inspected and retrieved through the dedicated
+directory-member endpoints.
+
+These endpoints require completed artifact retention and explicit
+run and artifact identities, but do not require preferred-run
+selection.
+
+Complete scientific directory artifacts are not downloadable as
+archives through the REST API.
+
+For downstream scientific execution, scientific directories
+remain accessible through the managed artifact-binding and
+private-copy staging mechanisms.
+
+See [Retained directory-member evidence](#retained-directory-member-evidence)
+for the corresponding scientific evidence contract.
 
 A completed run may have registered artifacts before retention completes.
 The available artifact-download implementation performs its normal
@@ -86,6 +115,91 @@ artifact readiness and binding validation.
 
 CAESAR-REST does not rank scientific experiments or choose their
 preferred outputs. MAASAI retains responsibility for scientific evaluation.
+
+#### Retained directory-member evidence
+
+MAASAI may inspect lightweight scientific evidence stored inside an
+existing registered retained directory artifact.
+
+Use explicit pipeline, node, run and artifact identities rather than
+selected-run aliases when assessing or comparing candidate experiments.
+
+The artifact registry exposes directory kind and available directory
+counts without expanding every member into a top-level artifact.
+
+Directory-member discovery uses the retained manifest listing endpoint:
+
+```http
+GET /pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/{index}/members
+```
+
+The endpoint returns a paginated list of verified manifest entries.
+
+MAASAI must follow the returned `next_offset` values rather than
+assuming that every page contains the requested number of entries.
+
+Individual file payloads are retrieved through the exact member
+endpoint:
+
+```http
+GET /pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/{index}/member?path={path}
+```
+
+The `path` parameter must identify the exact relative file path
+returned by the verified manifest listing.
+
+MAASAI should URL-encode this value as a query parameter without
+normalizing or otherwise changing the logical member identity.
+
+Only retained regular-file members are downloadable. The current
+server-side maximum member download size is 32 MiB.
+
+The complete request, response, pagination, verification, and
+error contracts are documented in the
+[Scientific Pipeline V2 API reference](api/scientific-pipelines.md#1261-list-and-retrieve-retained-directory-members).
+
+Preserve the following provenance for retrieved directory-member evidence:
+
+- Pipeline identity.
+- Node identity.
+- Explicit run identity.
+- Parent artifact index and logical identity.
+- Parent manifest SHA-256 digest.
+- Exact relative member path.
+- Member SHA-256 digest.
+- Member size.
+
+The client must independently validate downloaded member contents.
+
+For each successfully downloaded file, MAASAI must:
+
+- Verify that the response manifest SHA-256 digest matches the
+  digest of the previously retrieved directory manifest.
+- Verify that the response member SHA-256 digest and size match
+  the corresponding manifest entry.
+- Independently calculate the downloaded file's size and SHA-256
+  checksum and compare them against the expected values.
+- Validate the scientific file format before interpreting its
+  contents.
+- Preserve the verified provenance together with the retrieved
+  scientific evidence.
+
+An inferred media type is advisory and does not constitute
+scientific file-format validation.
+
+A failed retrieval or integrity verification must not be
+represented as successfully acquired scientific evidence.
+
+Apply independent client-side evidence selection and retrieval budgets.
+Do not download entire scientific directories or every available
+directory member simply because the manifest can be listed.
+
+Manifest verification is distinct from member-content verification.
+Only successfully retrieved and independently verified members may be
+represented as available scientific evidence.
+
+Directory-member inspection does not imply scientific acceptance,
+preferred-run selection or authorization of downstream processing.
 
 ## 3. OXKAT workflow across four science targets
 
@@ -217,6 +331,27 @@ One target's registration, submission, scientific failure or artifact-retention 
 9. Select two different completed FLAG target nodes; confirm 2GC planning uses each target's own FLAG product and blocks any target still missing eligible inputs.
 10. Verify another owner cannot read or register into the pipeline; verify retention, artifact integrity and dataset provenance.
 
+### Retained directory-member evidence acceptance tests
+
+MAASAI integration should additionally verify that:
+
+- A completed and retained candidate run can be inspected without
+  selecting it as the preferred run.
+- Registered directory artifacts can be identified from the run's
+  artifact inventory.
+- Manifest pagination continues using `next_offset` until no
+  additional entries remain.
+- Individual nested file members can be retrieved using their
+  exact manifest-relative paths.
+- Downloaded byte counts and SHA-256 checksums match the verified
+  manifest metadata.
+- Parent manifest and member provenance are preserved.
+- Client-side retrieval budgets are respected.
+- Missing, unavailable, oversized, or integrity-invalid members
+  are not accepted as scientific evidence.
+- Directory-member inspection does not modify run selection,
+  artifact registration, or retention state.
+  
 ## 8. Explicit limitations of the current contract
 
 - There is **no bulk execution** API, server-side auto-advance, priority queue or automatic scientific optimization engine.

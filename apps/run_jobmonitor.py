@@ -26,6 +26,10 @@ from caesar_rest import jobmgr_slurm
 from caesar_rest import job_monitor
 from caesar_rest.job_monitor import monitor_jobs
 from caesar_rest.pipeline import status as pipeline_status_sync
+from caesar_rest.slurm_auth import (
+	add_slurm_auth_arguments,
+	configure_slurm_auth
+)
 
 #### GET SCRIPT ARGS ####
 def str2bool(v):
@@ -59,7 +63,9 @@ def get_args():
 	parser.add_argument('-kube_certfile','--kube_certfile', dest='kube_certfile', default='', required=False, type=str, help='Kube certificate file path')
 	
 	# - Slurm scheduler options
-	parser.add_argument('-slurm_keyfile','--slurm_keyfile', dest='slurm_keyfile', default='', required=False, type=str, help='Slurm rest service private key file path')
+	parser.add_argument('-slurm_keyfile','--slurm_keyfile', dest='slurm_keyfile', default='', required=False, type=str, help='Optional Slurm JWT signing key file path')
+	add_slurm_auth_arguments(parser)	
+	
 	parser.add_argument('-slurm_user','--slurm_user', dest='slurm_user', default='cirasa', required=False, type=str, help='Username enabled to run in Slurm cluster')
 	parser.add_argument('-slurm_host','--slurm_host', dest='slurm_host', default='SLURM_HOST', required=False, type=str, help='Slurm cluster host/ipaddress')
 	parser.add_argument('-slurm_port','--slurm_port', dest='slurm_port', default=6820, required=False, type=int, help='Slurm rest service port')
@@ -226,21 +232,30 @@ def main():
 	#============================================
 	if job_scheduler=='slurm' and jobmgr_slurm is not None:
 
-		# - Setting options
+		# - Set connection options
 		jobmgr_slurm.host= args.slurm_host
 		jobmgr_slurm.port= args.slurm_port
 		jobmgr_slurm.api_version= args.slurm_api_version
 		jobmgr_slurm.rest_scheme= args.slurm_rest_scheme
 		jobmgr_slurm.request_timeout= args.slurm_request_timeout
+
+		# - Set authentication options
 		jobmgr_slurm.keyfile= args.slurm_keyfile
 		jobmgr_slurm.username= args.slurm_user
-		
+
+		configure_slurm_auth(
+			jobmgr_slurm,
+			args
+		)
+
 		# - Initialize client
 		logger.info("Initializing Slurm job manager ...")
+
 		try:
 			if jobmgr_slurm.initialize()<0:
 				logger.error("Failed to initialize Slurm job manager, see logs!")
 				sys.exit(1)
+
 		except Exception as e:
 			logger.error("Failed to initialize Slurm job manager (err=%s)!" % str(e))
 			sys.exit(1)
