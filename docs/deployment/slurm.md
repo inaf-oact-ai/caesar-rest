@@ -40,7 +40,18 @@ A working Slurm deployment needs:
 
 The Python application is installed separately using the [`slurm` optional dependency group](../installation.md), usually together with `auth` and `server`. MongoDB stores CAESAR-REST job and pipeline metadata; **it is not a substitute for SlurmDBD**.
 
-In this section we provide some guidance on how to set up a Slurm cluster, including creation of the `munge` and `slurm` users, installing Munge, creating a shared Munge key, provisioning MariaDB, creating Slurm's accounting database, and configuring the controller and compute nodes. Those steps are cluster-administration tasks and depend on OS and Slurm release, so double-check them against the official Slurm documentation.
+The installation sections below provide guidance for administrators
+provisioning a new Slurm cluster, including Munge authentication,
+MariaDB, Slurm accounting, and configuration of the controller,
+compute nodes, and REST service.
+
+These are cluster-administration tasks and depend on the operating
+system and Slurm release. Consult the corresponding official Slurm
+documentation before applying the configuration examples.
+
+Administrators connecting CAESAR-REST to an existing computing
+cluster should instead follow the external cluster configuration
+described in the next subsection.
 
 After completing the configuration, try these verification commands on appropriate cluster hosts:
 
@@ -548,16 +559,25 @@ and accounting APIs from the CAESAR-REST host or another permitted machine.
 Configure the connection parameters according to the Slurm deployment:
 
 ```bash
-export SLURM_HOST="SLURM_HOSTNAME"
-export SLURM_PORT="6820"
-export SLURM_REST_SCHEME="http"
-export SLURM_API_VERSION="v0.0.36"
-export SLURM_USER="caesar"
-
-# Populate SLURM_JWT securely with a valid, short-lived token.
+SLURM_HOST="SLURM_HOSTNAME"
+SLURM_PORT="6820"
+SLURM_REST_SCHEME="http"
+SLURM_API_VERSION="v0.0.36"
+SLURM_USER="caesar"
 
 SLURM_REST_BASE_URL="${SLURM_REST_SCHEME}://${SLURM_HOST}:${SLURM_PORT}"
 ```
+
+These values illustrate a local Slurm installation using the
+historical REST API version.
+
+For an external cluster, use the actual hostname, port, API version,
+and transport protocol supplied by the cluster administrator.
+Use HTTPS with certificate verification or an equivalently protected
+transport approved by the cluster administrator.
+
+Once the connection parameters have been configured, obtain a valid
+JWT for the selected Slurm user as described below.
 
 #### Obtain a JWT for manual REST testing
 
@@ -580,7 +600,11 @@ The requested lifespan must comply with the cluster authentication
 policies.
 
 If non-interactive SSH access has already been configured, a token
-can also be requested directly from the CAESAR-REST host:
+can also be requested directly from the CAESAR-REST host.
+
+The following Bash function illustrates token acquisition using
+the same SSH connection settings as the CAESAR-REST authentication
+provider:
 
 ```bash
 SLURM_SSH_HOST="frontend.cluster.example.org"
@@ -588,31 +612,48 @@ SLURM_SSH_PORT=22
 SLURM_SSH_KEY="$HOME/.ssh/id_ed25519_slurm"
 SLURM_SSH_KNOWN_HOSTS="$HOME/.ssh/known_hosts"
 
-TOKEN_OUTPUT=$(ssh \
-	-F /dev/null \
-	-T \
-	-i "$SLURM_SSH_KEY" \
-	-p "$SLURM_SSH_PORT" \
-	-o BatchMode=yes \
-	-o IdentitiesOnly=yes \
-	-o StrictHostKeyChecking=yes \
-	-o UserKnownHostsFile="$SLURM_SSH_KNOWN_HOSTS" \
-	-o GlobalKnownHostsFile=/dev/null \
-	-o ConnectTimeout=15 \
-	"${SLURM_USER}@${SLURM_SSH_HOST}" \
-	'unset SLURM_JWT; scontrol token lifespan=3600')
+get_slurm_jwt() {
+	local TOKEN_OUTPUT
+
+	TOKEN_OUTPUT=$(ssh \
+		-F /dev/null \
+		-T \
+		-i "$SLURM_SSH_KEY" \
+		-p "$SLURM_SSH_PORT" \
+		-o BatchMode=yes \
+		-o IdentitiesOnly=yes \
+		-o StrictHostKeyChecking=yes \
+		-o UserKnownHostsFile="$SLURM_SSH_KNOWN_HOSTS" \
+		-o GlobalKnownHostsFile=/dev/null \
+		-o ClearAllForwardings=yes \
+		-o ForwardAgent=no \
+		-o PasswordAuthentication=no \
+		-o KbdInteractiveAuthentication=no \
+		-o ConnectTimeout=15 \
+		"${SLURM_USER}@${SLURM_SSH_HOST}" \
+		'unset SLURM_JWT; scontrol token lifespan=3600') || return 1
+
+	if [[ "$TOKEN_OUTPUT" =~ ^SLURM_JWT=([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$ ]]; then
+		printf '%s' "${BASH_REMATCH[1]}"
+	else
+		return 1
+	fi
+}
+
+unset SLURM_JWT
+
+if SLURM_JWT=$(get_slurm_jwt); then
+	echo "Slurm JWT acquired"
+else
+	unset SLURM_JWT
+	echo "Slurm JWT acquisition failed" >&2
+fi
 ```
 
-For the expected single-line response, extract the token:
+This example expects a single-line token response and checks
+its compact JWT structure without exposing the credential.
 
-```bash
-SLURM_JWT="${TOKEN_OUTPUT#SLURM_JWT=}"
-
-unset TOKEN_OUTPUT
-```
-
-If the SSH command fails or does not return the expected token,
-do not proceed with the REST requests.
+Do not proceed with the REST requests if token acquisition fails.
 
 Alternatively, an externally generated token can be entered
 without recording its value in the shell command history:
@@ -630,7 +671,9 @@ authentication credentials.
 See [SSH-based token acquisition](#ssh-based-token-acquisition)
 for instructions on preparing the SSH credentials.
 
-Verify the controller endpoint:
+#### Test the controller and accounting REST APIs
+
+After obtaining a valid JWT, verify the controller endpoint:
 
 ```bash
 curl --fail-with-body -sS \
@@ -661,11 +704,13 @@ verify that:
 - JWT authentication to SlurmDBD is configured correctly.
 - The authenticated user is authorized to inspect the requested job.
 
-For an HTTPS endpoint, set `SLURM_REST_SCHEME="https"` and configure
-the appropriate port, typically `443` when using a reverse proxy.
+For HTTPS endpoints, verify that the server certificate is trusted
+by the client. If the endpoint uses an institutional CA, configure
+the appropriate trusted CA certificates as described in
+[Web application in production](web-application.md#5-configure-python-tls-trust-for-oidc).
 
-Ensure that TLS certificate verification succeeds. Do not disable
-certificate verification as a workaround for an untrusted certificate.
+Do not disable TLS certificate verification as a workaround for an
+untrusted certificate.
 
 Successful endpoint queries confirm REST connectivity and authentication
 but do not, by themselves, establish full compatibility with all
@@ -893,10 +938,15 @@ chmod 600 /SECURE/PATH/slurm.token
 
 This provider does not generate or renew tokens.
 
-CAESAR-REST caches the supplied token until expiration and
-reloads the file when another token is required. An external
-process or administrator must replace the file with a valid
-token before the next acquisition attempt.
+CAESAR-REST caches the supplied token while it remains locally
+usable and reloads the file when another token is required.
+
+An external process or administrator must replace the file
+with a valid token before the next acquisition attempt.
+
+Unlike local signing and SSH-based authentication, this
+provider does not proactively renew credentials before
+expiration.
 
 The token file is not monitored continuously for changes.
 
@@ -1110,7 +1160,13 @@ The authentication manager maintains a process-local JWT cache.
 
 An initial token is obtained during Slurm client
 initialization. If the selected authentication provider
-cannot supply a usable token, initialization fails.
+cannot supply a token satisfying its local validation checks,
+initialization fails.
+
+Successful token acquisition does not by itself establish
+that the Slurm REST service accepts the credential.
+REST connectivity, authentication, and authorization must
+also be verified against the target cluster.
 
 Subsequent REST operations reuse the cached token while
 it remains usable.

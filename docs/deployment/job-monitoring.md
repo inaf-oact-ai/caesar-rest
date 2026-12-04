@@ -194,11 +194,23 @@ its file when the current token is no longer usable.
 See [Slurm authentication configuration](slurm.md#slurm-authentication-configuration)
 for the complete authentication lifecycle.
 
-Artifact retention is configured separately through the dedicated [artifact retention worker](artifact-retention.md).
+For Slurm deployments, the REST endpoint must support both
+controller and accounting queries required for job-status
+monitoring and terminal-state recovery.
 
-For Kubernetes deployments, select `--job_scheduler=kubernetes` and supply the appropriate Kubernetes connection and certificate options. The required Python integration and external Kubernetes infrastructure must be installed and configured separately.
+See [Slurm deployment](slurm.md) for scheduler configuration
+and verification procedures.
 
-For Slurm, the REST endpoint must support the scheduler and accounting queries required to recover job statuses. See [Slurm deployment](slurm.md).
+For Kubernetes deployments, select `--job_scheduler=kubernetes`
+and supply the appropriate Kubernetes connection and certificate
+options.
+
+The required Python integration and external Kubernetes
+infrastructure must be installed and configured separately.
+
+Regardless of the execution backend, persistent pipeline artifact
+retention is configured separately through the dedicated
+[artifact retention worker](artifact-retention.md).
 
 ## 2. Run the monitor with systemd
 
@@ -211,6 +223,14 @@ process.
 
 This approach keeps scheduler connection and authentication
 settings separate from the systemd service definition.
+
+Existing deployments that specify the monitoring executable
+and its command-line arguments directly in the systemd
+`ExecStart` directive remain supported.
+
+The launcher-based approach described below is recommended
+for deployments with more extensive scheduler connection
+and authentication configuration.
 
 ### Create the job monitor launcher
 
@@ -370,9 +390,16 @@ described in
 The `After=` directive establishes startup ordering but does
 not guarantee that MongoDB or Slurm is ready.
 
-If the monitor depends on remote services or network-mounted
-storage, configure suitable startup dependencies and
-availability checks.
+Similarly, `network-online.target` does not guarantee that
+the remote SSH frontend or Slurm REST endpoint is reachable.
+
+When using SSH-based authentication, initial token acquisition
+must succeed before the monitoring process can complete
+initialization.
+
+Configure suitable startup dependencies, service restart
+policies, and availability checks for remote services and
+network-mounted storage.
 
 ### Start and supervise the service
 

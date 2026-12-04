@@ -203,6 +203,98 @@ performs the authoritative integrity verification.
 See the [Pipeline API reference](../api/scientific-pipelines.md)
 for further details.
 
+### Inspect retained directory members
+
+A registered retained directory artifact may contain multiple
+scientific output products, diagnostics, reports, and other
+application-specific files.
+
+Once the scientific run is completed and artifact retention is
+ready, authorized clients can inspect individual directory members
+through the Scientific Pipeline V2 REST API.
+
+The available operations are:
+
+| Operation | Endpoint suffix |
+| --- | --- |
+| List verified manifest entries | `/artifacts/{index}/members` |
+| Download an individual verified file | `/artifacts/{index}/member?path={member_path}` |
+
+These suffixes are relative to the explicit pipeline, node, and
+run artifact endpoint.
+
+The registered directory artifact remains the unit of retention
+and downstream scientific binding.
+
+Directory members are not registered or retained separately when
+they are inspected through the REST API.
+
+The directory-member listing operation verifies the retained
+manifest and associated metadata without hashing every
+scientific file contained in the directory.
+
+An individual member download additionally verifies the
+requested file's size and SHA-256 checksum before returning
+a bounded binary snapshot.
+
+Member downloads are currently limited to 32 MiB per file.
+
+Preferred-run selection is not required. Authorized clients
+may inspect retained directory artifacts belonging to different
+completed candidate runs before comparing scientific results.
+
+Directory-member retrieval does not trigger artifact promotion,
+repair missing retained data, alter retention state, or modify
+scientific run selection.
+
+#### Deployment requirements
+
+Directory-member access depends on the same persistent retention
+root and registered artifact metadata used by the existing
+retention infrastructure.
+
+The CAESAR-REST web application must be configured with the
+correct application-visible retention root:
+
+```bash
+--pipeline_artifact_retention_root=/storage/caesar-rest/pipeline-artifacts
+```
+
+The application process must be authorized to read the retained
+directory manifests and requested member files.
+
+The existing directory retention and manifest-verification
+limits must be satisfied.
+
+No additional background worker or directory-member registration
+service is required.
+
+Directory-member retrieval is performed by the REST application,
+independently of the background artifact retention worker.
+
+Because member downloads use bounded in-memory snapshots,
+administrators should consider concurrent retrieval requests
+when configuring application worker counts and memory resources.
+
+For troubleshooting, distinguish between:
+
+- A retained directory whose manifest cannot be verified.
+- A requested member that is absent from the verified manifest.
+- A registered member whose physical file is missing.
+- A member whose actual size or checksum no longer matches the
+  registered manifest metadata.
+- A member exceeding the supported download limit.
+
+These failures do not necessarily indicate that the original
+scientific execution failed.
+
+Investigate the retained artifact and storage state before
+performing administrative reconciliation or recovery.
+
+For endpoint definitions, pagination, retrieval limits, error
+responses, and client examples, see
+[Retained directory-member access](../api/scientific-pipelines.md#1261-list-and-retrieve-retained-directory-members).
+
 ## 5. Administrative artifact reconciliation
 
 The normal artifact-retention worker promotes registered outputs of

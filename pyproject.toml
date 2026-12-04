@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,6 @@ name = "caesar_rest"
 dynamic = ["version"]
 description = "REST service for containerized scientific applications and pipelines"
 readme = "README.md"
-#license = {text = "GPL-3.0-only"}
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{name = "Simone Riggi", email = "simone.riggi@inaf.it"}]

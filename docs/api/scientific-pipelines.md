@@ -203,6 +203,8 @@ All paths in the following tables are relative to `/caesar/api/v1.0`.
 | --- | --- | --- |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts` | List registered artifacts of an explicit run |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}` | Download a regular-file artifact by numeric index |
+| `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/members` | List members of a retained directory artifact using its verified manifest |
+| `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}` | Download an individual integrity-verified file from a retained directory artifact |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/by-name/{artifact_name}` | Download a uniquely named file from an explicit run |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/selected/artifacts/by-name/{artifact_name}` | Download a uniquely named file from the selected run |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/by-path?relative_path={path}` | Download a file from an explicit run using its registered relative path |
@@ -224,9 +226,22 @@ File downloads by name require a unique artifact name within the run. When
 several files share a logical name, clients should use an exact registered
 `relative_path` or the artifact's numeric index.
 
-All file download methods use the existing owner-scoped artifact access and
-integrity checks. Directory artifacts are not supported by these file
-download endpoints.
+All artifact retrieval methods enforce owner-scoped access and the
+applicable integrity checks.
+
+The regular-file artifact download endpoints do not support downloading
+entire directory artifacts.
+
+Individual files contained in retained directory artifacts can instead
+be discovered and retrieved using the dedicated `members` and `member`
+endpoints.
+
+Directory-member access requires an explicit run identifier, completed
+artifact retention, and a verified directory manifest. Preferred-run
+selection is not required.
+
+See [Retained directory-member access](#1261-list-and-retrieve-retained-directory-members)
+for the corresponding request and response contracts.
 
 The node-oriented registration endpoints remain available for compatibility. New agent-oriented clients should generally use the simplified pipeline-level run-registration endpoint.
 
@@ -759,6 +774,12 @@ and original filename.
 
 The endpoint does not support downloading entire directory artifacts.
 
+For a registered retained directory artifact, use its numeric artifact
+index with the dedicated directory-member endpoints to list the
+manifest entries and retrieve individual files.
+
+See [Retained directory-member access](#1261-list-and-retrieve-retained-directory-members).
+
 ### 12.3 Download a file by logical name
 
 **Explicit run:**
@@ -904,84 +925,451 @@ GET /caesar/api/v1.0/pipelines/{pipeline_id}/nodes/{node_id}/selected/directorie
 
 Verifies a selected retained directory and returns its managed identity information without exposing internal filesystem paths.
 
-Directory artifacts are not ordinary downloadable files.
+Directory artifacts are not ordinary downloadable files. The selected
+directory resolution endpoint returns verified directory identity and
+metadata rather than the directory contents.
 
-For downstream scientific execution, use the managed artifact-binding mechanism rather than attempting to download and reconstruct directories through the REST client.
+For inspection of individual files contained in a retained directory
+artifact, use the explicit-run directory-member endpoints described
+in the following subsection.
+
+For downstream scientific execution, continue to use the managed
+artifact-binding mechanism rather than downloading and reconstructing
+scientific directories through the REST client.
 
 ### 12.6.1 List and retrieve retained directory members
 
-Individual members of a registered retained directory artifact can be
-inspected without downloading or verifying the entire directory contents.
+CAESAR-REST supports read-only inspection and retrieval of individual
+members of registered retained directory artifacts.
 
-These operations require an explicit pipeline, node, run and artifact
-index. The run must be completed and its registered artifacts retained
-and ready.
+This functionality is particularly useful when a scientific application
+produces a directory containing multiple output products, reports,
+diagnostics, quality-assessment files, or other scientific evidence.
 
-The run does not need to be selected as the preferred experiment.
+Clients can inspect the retained directory manifest and download
+specific files without downloading or verifying the complete
+directory contents.
 
-The operations are read-only and owner-scoped.
+For example, an automated workflow manager can inspect lightweight
+quality-assessment products generated by several candidate scientific
+runs before selecting the preferred result.
+
+Directory-member access does not require the run to be selected.
+
+#### Preconditions
+
+The following conditions must be satisfied:
+
+- The pipeline, node, run, and numeric artifact index must be
+  explicitly identified.
+- The authenticated user must be authorized to access the run.
+- The scientific run must be completed.
+- Output artifacts must be registered.
+- Artifact retention must be completed and the run must satisfy
+  the existing artifact consumption readiness requirements.
+- The requested artifact must be registered as a directory.
+- Its retention record and directory manifest must pass integrity
+  verification.
+
+The directory-member endpoints do not support selected-run aliases.
+Clients must use explicit run identifiers to preserve reproducible
+scientific provenance.
 
 #### List directory members
 
-GET /pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/members
+**Endpoint:**
 
-Optional query parameters:
+```http
+GET /caesar/api/v1.0/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/members
+```
 
-- offset: zero-based manifest entry offset, default 0.
-- limit: maximum number of returned entries, default 100, maximum 250.
+Returns a bounded, paginated list of entries from the verified
+manifest of the specified retained directory artifact.
 
-The response contains the parent artifact identity, its verified
-manifest SHA-256 digest, total entry count, returned entry count,
-pagination information and member metadata.
+**Path parameters:**
 
-File entries contain their exact relative member path, kind, registered
-size, SHA-256 checksum and an inferred media type.
+| Parameter | Description |
+| --- | --- |
+| `pipeline_id` | Pipeline identifier |
+| `node_id` | Node containing the scientific run |
+| `run_id` | Explicit scientific run identifier |
+| `index` | Zero-based index of the registered directory artifact |
 
-Directory entries contain their relative path and kind.
+**Optional query parameters:**
 
-The member ordering follows the retained manifest ordering.
+| Parameter | Description | Default |
+| --- | --- | --- |
+| `offset` | Zero-based offset into the verified manifest | `0` |
+| `limit` | Maximum number of entries to return; allowed range 1–250 | `100` |
 
-If the member metadata budget is reached, the returned page may contain
-fewer entries than requested. Clients must use next_offset to continue
-pagination. A null next_offset indicates that no entries remain.
+The ordering of returned members follows the original retained
+manifest ordering.
 
-The listing verifies the manifest but does not open or hash individual
-scientific files. It does not establish that every retained member is
-currently available or unchanged.
+An offset equal to the total number of entries is valid and
+returns an empty page. An offset greater than the total number
+of entries is rejected.
+
+The response is additionally bounded by a serialized member-metadata
+budget of 512 KiB. Consequently, a page may contain fewer entries
+than requested even when additional entries remain available.
+
+Clients must use the returned `next_offset` value to continue
+pagination.
+
+**Example request:**
+
+```http
+GET /caesar/api/v1.0/pipelines/PIPELINE_ID/nodes/NODE_ID/runs/RUN_ID/artifacts/3/members?offset=0&limit=100
+```
+
+**Example response (`200 OK`):**
+
+```json
+{
+  "pipeline_id": "PIPELINE_ID",
+  "node_id": "NODE_ID",
+  "run_id": "RUN_ID",
+  "artifact": {
+    "index": 3,
+    "name": "diagnostics",
+    "relative_path": "diagnostics",
+    "kind": "directory",
+    "type": "application/octet-stream",
+    "role": "output",
+    "size_bytes": 3,
+    "file_count": 1,
+    "directory_count": 1,
+    "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "manifest_verified": true,
+  "member_contents_verified": false,
+  "total_entries": 2,
+  "offset": 0,
+  "limit": 100,
+  "returned_entries": 2,
+  "next_offset": null,
+  "members": [
+    {
+      "path": "reports",
+      "kind": "directory"
+    },
+    {
+      "path": "reports/summary.txt",
+      "kind": "file",
+      "size_bytes": 3,
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "type": "text/plain"
+    }
+  ]
+}
+```
+
+The identifiers, artifact names, and manifest digest in this
+example are illustrative.
+
+**Parent artifact metadata:**
+
+The `artifact` object identifies the registered retained directory
+and exposes its logical identity, size, file and directory counts,
+and verified manifest SHA-256 digest.
+
+Internal server filesystem paths are not returned.
+
+**Member metadata:**
+
+| Field | File entry | Directory entry | Description |
+| --- | --- | --- | --- |
+| `path` | Yes | Yes | Exact relative path inside the retained directory |
+| `kind` | `file` | `directory` | Manifest entry kind |
+| `size_bytes` | Yes | No | Registered file size in bytes |
+| `sha256` | Yes | No | Registered file SHA-256 checksum |
+| `type` | Yes | No | Media type inferred from the member filename |
+
+Member paths are relative to the root of the retained directory
+artifact, not to the run workspace or the scientific storage root.
+
+**Pagination fields:**
+
+| Field | Description |
+| --- | --- |
+| `total_entries` | Total number of entries in the verified manifest |
+| `offset` | Requested starting offset |
+| `limit` | Requested maximum number of entries |
+| `returned_entries` | Actual number of entries returned |
+| `next_offset` | Offset of the next page, or `null` when no entries remain |
+
+When `next_offset` is not `null`, use it as the offset of the
+subsequent request.
+
+Do not calculate the next offset by adding the requested limit,
+because the metadata budget may cause a shorter page to be returned.
+
+**Verification semantics:**
+
+A successful listing reports:
+
+```json
+{
+  "manifest_verified": true,
+  "member_contents_verified": false
+}
+```
+
+The retained manifest and associated directory metadata have been
+verified, but individual scientific files have not been opened
+or hashed.
+
+A listed member is therefore a registered manifest entry, not
+proof that the corresponding file remains available or unchanged.
+
+The actual contents are verified when an individual member is
+downloaded.
 
 #### Download a directory member
 
-GET /pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}
+**Endpoint:**
 
-The path query parameter must identify an exact file entry in the
-verified directory manifest.
+```http
+GET /caesar/api/v1.0/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}
+```
 
-Nested relative paths are supported. Absolute paths, traversal,
-symbolic links, special files, unsupported control characters and
-unregistered members are rejected.
+Downloads one individual regular file from the specified
+retained directory artifact.
 
-The server verifies the requested member's size and SHA-256 checksum
-before returning a bounded binary snapshot.
+The mandatory `path` query parameter must identify exactly one
+file entry in the verified directory manifest.
 
-The current maximum downloadable member size is 32 MiB.
+The path must be supplied using the exact logical value returned
+by the directory-member listing endpoint.
 
-The binary response provides these integrity headers:
+Nested relative paths are supported.
 
-- X-Artifact-Manifest-SHA256
-- X-Artifact-Member-SHA256
-- X-Artifact-Member-Size
+The path is not a server filesystem path and must not be modified,
+normalized, or decoded a second time by the client.
 
-The Content-Type is inferred from the member filename. This does not
-constitute validation of the scientific file format.
+Absolute paths, traversal components, unsupported control
+characters, symbolic links, special files, and unregistered
+members are rejected.
 
-Clients should independently verify the downloaded byte count and
-SHA-256 checksum against the previously retrieved manifest metadata.
+Directory entries cannot be downloaded through this endpoint.
 
-Directory member access does not register additional artifacts, copy
-retained directories, modify scientific products or change run selection.
+The UTF-8 encoded member path must not exceed 4096 bytes.
 
-It is not a general filesystem browsing service or a replacement for
-scientific artifact binding and downstream private-copy staging.
+The current maximum downloadable member size is 32 MiB
+(33,554,432 bytes).
+
+**Example request:**
+
+```http
+GET /caesar/api/v1.0/pipelines/PIPELINE_ID/nodes/NODE_ID/runs/RUN_ID/artifacts/3/member?path=reports%2Fsummary.txt
+```
+
+The server:
+
+1. Resolves the explicit owner-scoped run and registered artifact.
+2. Verifies the run readiness and directory retention metadata.
+3. Verifies the retained directory manifest.
+4. Resolves the exact requested file entry in the manifest.
+5. Opens the file safely within the trusted retention directory.
+6. Verifies its registered size and SHA-256 checksum.
+7. Returns a bounded binary snapshot containing the verified bytes.
+
+The response does not stream an independently mutable source file
+after a separate integrity verification pass.
+
+**Successful response (`200 OK`):**
+
+The response body contains the binary contents of the requested
+file rather than a JSON response.
+
+The file is returned as an attachment using its original
+basename and inferred media type.
+
+The response includes the following integrity headers:
+
+| Header | Description |
+| --- | --- |
+| `X-Artifact-Manifest-SHA256` | SHA-256 digest of the verified parent directory manifest |
+| `X-Artifact-Member-SHA256` | SHA-256 digest of the downloaded member |
+| `X-Artifact-Member-Size` | Size of the downloaded member in bytes |
+
+The response also includes:
+
+```http
+Cache-Control: private, no-store
+X-Content-Type-Options: nosniff
+```
+
+The manifest-listing response similarly uses
+`Cache-Control: private, no-store`.
+
+The `Content-Type` is inferred from the member filename and is
+advisory. It does not establish that the contents conform to
+the expected scientific file format.
+
+Clients should independently verify the downloaded byte count
+and SHA-256 checksum against the previously retrieved manifest
+metadata before processing the file.
+
+#### Example: inspect and download scientific evidence
+
+The following examples assume that the client has already
+obtained an authorized CAESAR-REST access token.
+
+Configure the API endpoint and explicit artifact identity:
+
+```bash
+API_URL="https://server.example.org:8444/caesar/api/v1.0"
+
+PIPELINE_ID="PIPELINE_ID"
+NODE_ID="NODE_ID"
+RUN_ID="RUN_ID"
+ARTIFACT_INDEX=3
+
+ARTIFACT_URL="${API_URL}/pipelines/${PIPELINE_ID}/nodes/${NODE_ID}/runs/${RUN_ID}/artifacts/${ARTIFACT_INDEX}"
+```
+
+Replace the example identifiers with the corresponding registered
+pipeline, node, run, and directory artifact index.
+
+The `ACCESS_TOKEN` shell variable must contain a valid CAESAR-REST
+OAuth access token when application authentication is enabled.
+
+First, retrieve the directory manifest entries:
+
+```bash
+curl --fail-with-body -sS \
+	-H "Authorization: Bearer ${ACCESS_TOKEN}" \
+	--get \
+	--data-urlencode "offset=0" \
+	--data-urlencode "limit=100" \
+	"${ARTIFACT_URL}/members" \
+	-o directory_members.json
+```
+
+Inspect the response and identify the exact member path
+corresponding to the desired scientific product.
+
+Follow `next_offset` if additional manifest pages are required.
+
+For example, to retrieve the member
+`reports/summary.txt`:
+
+```bash
+MEMBER_PATH="reports/summary.txt"
+
+curl --fail -sS \
+	-H "Authorization: Bearer ${ACCESS_TOKEN}" \
+	--get \
+	--data-urlencode "path=${MEMBER_PATH}" \
+	--dump-header member_headers.txt \
+	--output summary.txt \
+	"${ARTIFACT_URL}/member"
+```
+
+Using `--data-urlencode` ensures that spaces, nested paths,
+and other characters requiring URL encoding are correctly
+transmitted in the query parameter.
+
+Use the actual member path returned by the manifest listing;
+the example path is illustrative.
+
+After a successful download, verify the local file size and
+checksum:
+
+```bash
+wc -c < summary.txt
+sha256sum summary.txt
+```
+
+Compare these values with the `size_bytes` and `sha256`
+fields of the selected manifest entry.
+
+Also verify that the `X-Artifact-Manifest-SHA256` response
+header matches the parent manifest digest returned by
+the listing endpoint.
+
+For automated clients, these verification checks should
+be performed programmatically before the downloaded file
+is accepted as scientific evidence.
+
+#### Errors and validation
+
+The following responses may be returned when directory-member
+access cannot be completed:
+
+| HTTP status | Typical cause |
+| --- | --- |
+| `400 Bad Request` | Invalid member path, missing or repeated `path` parameter, invalid pagination arguments, or offset exceeding the manifest size |
+| `401 Unauthorized` / `403 Forbidden` | Authentication or authorization failure, depending on deployment |
+| `404 Not Found` | Owner-visible run or artifact not found, or requested member absent from the verified manifest |
+| `409 Conflict` | Run artifacts not ready, requested artifact not a directory, requested member not a regular file, retention metadata mismatch, manifest verification failure, unsafe filesystem access, or member size/checksum mismatch |
+| `410 Gone` | A member registered in the verified manifest is no longer available |
+| `413 Content Too Large` | Member exceeds the download limit or its metadata exceeds the listing budget |
+| `503 Service Unavailable` | Retention configuration or service availability problem |
+
+A member absent from the verified manifest is not equivalent to
+a registered member whose physical file is missing.
+
+Similarly, a successful manifest-listing operation does not
+guarantee that every member can subsequently be downloaded.
+
+Clients must inspect the HTTP response status and must not treat
+an error response as a downloaded scientific file.
+
+#### Operational limits
+
+The current implementation applies the following limits:
+
+| Limit | Value |
+| --- | --- |
+| Default manifest page size | 100 entries |
+| Maximum manifest page size | 250 entries |
+| Serialized member-metadata budget per page | 512 KiB |
+| Maximum downloadable member size | 32 MiB |
+| Maximum member path length | 4096 UTF-8 bytes |
+
+The retained directory manifest must also satisfy the existing
+artifact-retention and directory-verification limits.
+
+The member-access limits above are currently defined in the
+implementation rather than exposed as independent CLI options.
+
+They are intended to keep scientific evidence retrieval bounded
+and prevent unbounded memory consumption during individual
+member downloads.
+
+Clients should apply their own independent retrieval budgets
+when inspecting multiple runs or directory artifacts.
+
+#### Relationship to scientific artifact management
+
+Directory-member inspection is a read-only operation.
+
+It does not:
+
+- Register directory members as additional top-level artifacts.
+- Modify the original scientific products.
+- Modify artifact retention state.
+- Create a new retained copy of the directory.
+- Select or deselect a scientific run.
+- Establish scientific quality or suitability.
+- Authorize downstream scientific execution.
+
+The directory-member endpoints are intended primarily for
+lightweight evidence retrieval, scientific diagnostics, and
+inspection of retained results.
+
+They are not a general filesystem browsing service and do not
+provide complete directory archive downloads.
+
+For downstream scientific execution, continue to use explicit
+artifact bindings and managed private-copy staging of the
+registered directory artifact.
+
+For agent-driven scientific evidence selection and provenance
+requirements, see the
+[MAASAI orchestration contract](../maasai_orchestration_contract.md).
 
 ### 12.7 Request artifact retention
 
@@ -1052,10 +1440,12 @@ Pipeline endpoints return standard HTTP status codes together with endpoint-spec
 
 | HTTP status | Typical meaning |
 | --- | --- |
-| `400` | Invalid request, artifact name, registered relative-path selector, identifiers, stage parameters or input fields |
+| `400` | Invalid request, artifact name, registered relative-path selector, directory-member path, pagination arguments, identifiers, stage parameters or input fields |
 | `401` / `403` | Authentication or authorization failure, depending on deployment |
-| `404` | Requested owner-visible pipeline, run or artifact not found; no artifact matches the requested name or path |
-| `409` | Lifecycle conflict, missing preferred-run selection, ambiguous artifact name or path, unsupported directory download, stale conditional selection or unavailable artifact |
+| `404` | Requested owner-visible pipeline, run or artifact not found; no artifact or directory member matches the requested name or path |
+| `409` | Lifecycle conflict, missing preferred-run selection, ambiguous artifact name or path, unsupported artifact kind, stale conditional selection, retention metadata mismatch or integrity verification failure |
+| `410` | A registered retained directory member is no longer available |
+| `413` | Directory-member download or listing metadata limit exceeded |
 | `503` | Service or configuration problem, or submission outcome requiring operational investigation |
 
 Artifact downloads may also fail when retained data is missing or its
@@ -1063,9 +1453,21 @@ integrity verification fails. A successful artifact-listing response
 does not by itself guarantee that every registered payload remains
 accessible or unchanged.
 
-File downloads verify retained-file metadata and integrity before returning
-the file. Directory artifacts use separate verification and managed
-downstream-staging mechanisms.
+Regular-file artifact downloads perform the applicable metadata
+and integrity checks before returning the requested file.
+
+Retained directory artifacts use separate manifest-verification
+and managed downstream-staging mechanisms.
+
+Directory-member listings verify the retained manifest without
+verifying individual file contents.
+
+Individual directory-member downloads additionally verify the
+requested file's size and SHA-256 checksum before returning
+its contents.
+
+See [Retained directory-member access](#1261-list-and-retrieve-retained-directory-members)
+for endpoint-specific validation, error responses, and retrieval limits.
 
 The exact error code depends on the endpoint and validation failure.
 

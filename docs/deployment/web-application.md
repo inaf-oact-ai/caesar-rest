@@ -133,6 +133,26 @@ The cluster-visible storage paths must refer to the same underlying
 scientific data and job directories configured for the REST
 application.
 
+For example, if the application and cluster access the same
+shared filesystem through different mount points, the application
+launcher may contain:
+
+```bash
+PYARGS="$PYARGS --datadir=/opt/caesar-rest/data"
+PYARGS="$PYARGS --jobdir=/opt/caesar-rest/jobs"
+PYARGS="$PYARGS --modeldir=/opt/caesar-rest/models"
+```
+
+while the Slurm environment accesses the corresponding directories
+through `/storage/caesar-rest/`.
+
+These paths are illustrative and must resolve to the same underlying
+data. They must not refer to independent copies of the scientific
+directories.
+
+When possible, using identical mount paths on the application
+and cluster hosts simplifies deployment and container configuration.
+
 For Pipeline V2 deployments, also configure the persistent
 artifact-retention paths as described in
 [Pipeline artifact retention](artifact-retention.md).
@@ -243,17 +263,21 @@ configuration.
 At startup, CAESAR-REST validates the selected authentication
 provider and obtains an initial JWT.
 
-The application logs report the selected provider:
+The application logs report the selected authentication provider.
+
+For local JWT signing:
 
 ```text
 Slurm authentication mode: local_key
 ```
 
+For externally issued JWT files:
+
 ```text
 Slurm authentication mode: static_token
 ```
 
-or:
+For SSH-based token acquisition:
 
 ```text
 Slurm authentication mode: ssh
@@ -481,22 +505,25 @@ Never disable TLS certificate verification as a production workaround. Install t
    CAESAR-REST application arguments.
 3. For Slurm deployments, confirm that the selected REST hostname,
    port, protocol, and API version match the intended scheduler.
-4. Confirm that the expected Slurm authentication provider is
-   selected and that application initialization succeeds.
+4. For Slurm deployments, confirm that the expected authentication
+   provider is selected and that application initialization succeeds.
 5. For SSH-based authentication, verify that the service account
    can obtain JWT credentials without interactive authentication.
-6. Verify that token acquisition and renewal operate correctly
-   without exposing authentication credentials in application logs.
+6. Verify Slurm REST authentication and token renewal or replacement,
+   according to the selected provider, without exposing credentials
+   in application logs.
 7. Visit `https://server.example.org:8444/`, substituting the actual
    CAESAR-REST hostname, and verify the server certificate and
    page load.
 8. With `--aai` enabled, test browser login through Keycloak and
    the `/oidc_callback` return route.
-9. Obtain an access token using an authorized Keycloak client and
-   call a protected API endpoint with `Authorization: Bearer ...`;
-   verify that a request without a token is rejected.
-10. Confirm that users cannot access datasets or jobs owned by
-    other users without authorization.
+9. With `--aai` enabled, obtain an access token using an authorized
+   Keycloak client and call a protected API endpoint with
+   `Authorization: Bearer ...`; verify that a request without a
+   token is rejected.
+10. When application authentication is enabled, confirm that users
+    cannot access datasets or jobs owned by other users without
+    authorization.
 11. Submit a small scientific test job and verify that the
     configured execution backend receives the job.
 12. Confirm that the independent job monitor updates its execution

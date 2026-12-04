@@ -370,7 +370,7 @@ They should not be confused with managed dataset registration or Pipeline V2 art
 
 The web application retains CLI options for historical dataset configuration:
 
-```text id="peic8e"
+```text
 --dataset_smgps
 --dataset_smgps_feats_simclr
 --dataset_smgps_feats_siglip
@@ -424,7 +424,8 @@ are also supported.
 See [Job monitoring](../deployment/job-monitoring.md)
 for complete startup and systemd deployment examples.
 
-An illustrative invocation is:
+An illustrative invocation for a Slurm deployment using
+SSH-based JWT acquisition is:
 
 ```bash
 python apps/run_jobmonitor.py \
@@ -432,8 +433,24 @@ python apps/run_jobmonitor.py \
 	--dbhost=localhost \
 	--dbport=27017 \
 	--dbname=caesardb \
-	--job_monitoring_period=30
+	--job_monitoring_period=30 \
+	--slurm_host=slurm.cluster.example.org \
+	--slurm_port=443 \
+	--slurm_api_version=v0.0.37 \
+	--slurm_rest_scheme=https \
+	--slurm_user=caesar \
+	--slurm_ssh_host=frontend.cluster.example.org \
+	--slurm_ssh_key=/home/caesar/.ssh/id_ed25519_slurm \
+	--slurm_ssh_known_hosts=/home/caesar/.ssh/known_hosts
 ```
+
+Replace the example connection parameters and credential paths
+with the actual values configured for the deployment.
+
+For local JWT signing, replace the SSH-specific options with
+`--slurm_keyfile` pointing to an authorized signing key.
+
+For externally issued JWTs, use `--slurm_token_file` instead.
 
 The standalone monitor does not use the web application's `--job_monitoring_period` default. Its own parser defaults to 30 seconds.
 

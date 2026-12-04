@@ -18,7 +18,7 @@ CAESAR-REST separates scientific job submission and orchestration from the appli
 - **Dataset management:** Upload data, register managed datasets and enforce owner-scoped access controls.
 - **Job monitoring:** Track scientific execution through persistent job records and a dedicated monitoring service.
 - **Scientific Pipeline V2:** Register experiments, manage immutable upstream artifact bindings, compare alternative runs and select preferred scientific results.
-- **Artifact retention:** Preserve registered scientific outputs in managed storage for subsequent processing stages.
+- **Artifact retention and retrieval:** Preserve registered scientific outputs in managed storage for subsequent processing stages, and support verified inspection and retrieval of individual members of retained directory artifacts.
 - **External orchestration:** Support integration with scientific workflow managers and agent systems, including MAASAI.
 
 Scientific decisions and experiment selection remain the responsibility of the user or external orchestration system.
