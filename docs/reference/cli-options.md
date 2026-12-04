@@ -114,30 +114,109 @@ Production deployments should configure appropriate log retention, permissions a
 
 ## 3. Slurm backend options
 
-These options configure the Slurm execution integration used by the web application.
+These options configure the Slurm execution integration used
+by the web application.
 
-| Option | Description | Parser default |
+### 3.1 REST connection options
+
+| Option | Description | Default |
 | --- | --- | --- |
-| `--slurm_keyfile` | Slurm REST service private-key file | Empty |
-| `--slurm_user` | Slurm execution identity | `cirasa` |
 | `--slurm_host` | Slurm REST service hostname | `localhost` |
 | `--slurm_port` | Slurm REST service port | `6820` |
-| `--slurm_batch_workdir` | Directory for Slurm batch logs | `/opt/slurm/batchlogs/caesar-rest` |
-| `--slurm_api_version` | Slurm controller and accounting REST API version | `v0.0.36` |
-| `--slurm_rest_scheme` | Slurm REST transport protocol (`http` or `https`) | `http` |
+| `--slurm_api_version` | Controller and accounting REST API version | `v0.0.36` |
+| `--slurm_rest_scheme` | REST transport protocol (`http` or `https`) | `http` |
 | `--slurm_request_timeout` | Slurm REST HTTP request timeout in seconds | `10` |
-| `--slurm_queue` | Target Slurm partition (empty uses cluster default) | Empty |
-| `--slurm_account` | Slurm accounting account (empty uses cluster default) | Empty |
+| `--slurm_user` | Slurm execution identity | `cirasa` |
+
+The default `slurm_user` value is historical and must be replaced
+with the correct account for the target cluster.
+
+The REST API version must be supported by both the controller
+and accounting REST endpoints.
+
+Changing the configured version changes the endpoint URLs
+but does not automatically adapt the client's request and
+response schemas.
+
+### 3.2 Authentication options
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--slurm_keyfile` | Optional HS256 JWT signing key file | Empty |
+| `--slurm_token_file` | File containing an externally issued JWT | Empty |
+| `--slurm_token_lifespan` | Requested JWT lifespan in seconds | `3600` |
+| `--slurm_token_refresh_margin` | Proactive JWT renewal margin in seconds | `120` |
+| `--slurm_ssh_host` | SSH frontend hostname or IP address | Empty |
+| `--slurm_ssh_port` | SSH frontend port | `22` |
+| `--slurm_ssh_user` | SSH login identity; must match `--slurm_user` | Empty; uses `--slurm_user` |
+| `--slurm_ssh_key` | Path to the SSH private key | Empty |
+| `--slurm_ssh_known_hosts` | Path to the trusted SSH host-key file | `~/.ssh/known_hosts` |
+| `--slurm_ssh_timeout` | SSH connection and token-request timeout in seconds | `15` |
+
+CAESAR-REST selects the authentication provider automatically:
+
+| Priority | Credential configuration | Provider |
+| --- | --- | --- |
+| 1 | `--slurm_keyfile` is specified | Local JWT signing |
+| 2 | No signing key; `--slurm_token_file` is specified | Externally issued JWT |
+| 3 | Neither signing key nor token file is specified | SSH-based JWT acquisition |
+
+If explicitly configured credentials cannot be loaded or used,
+initialization fails rather than falling back to a different
+authentication mechanism.
+
+SSH-based authentication requires a valid SSH frontend
+hostname, private key, and verified `known_hosts` file.
+
+The SSH login identity must match the configured Slurm user.
+
+The token lifespan must be a positive integer. The token
+refresh margin must be nonnegative and smaller than the
+configured lifespan.
+
+Local signing and SSH-based authentication support automatic
+token renewal.
+
+The external token-file provider does not issue replacement
+tokens. The file must be updated externally and is reloaded
+when another token is required.
+
+The same authentication options are supported by the web
+application and the standalone job monitor.
+
+See [Slurm authentication configuration](../deployment/slurm.md#slurm-authentication-configuration)
+for deployment examples, credential requirements, and
+security considerations.
+
+### 3.3 Job submission and resource options
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--slurm_queue` | Target Slurm partition; empty uses cluster defaults | Empty |
+| `--slurm_account` | Slurm accounting account; empty uses cluster defaults | Empty |
+| `--slurm_max_cores_per_job` | Configured maximum CPU cores per job | `4` |
+
+### 3.4 Shared storage options
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--slurm_batch_workdir` | Cluster-side batch working directory | `/opt/slurm/batchlogs/caesar-rest` |
 | `--slurm_jobdir` | Job directory as visible from the Slurm environment | `/mnt/storage/jobs` |
 | `--slurm_datadir` | Data directory as visible from the Slurm environment | `/mnt/storage/data` |
 | `--slurm_modeldir` | Model directory as visible from the Slurm environment | `/mnt/storage/models` |
-| `--slurm_max_cores_per_job` | Configured maximum CPU cores per job | `4` |
 
-The default `slurm_user` value is historical and must be replaced with the correct account for the target cluster.
+CAESAR-REST and the Slurm environment must agree on the
+location and visibility of job data, input datasets, models,
+container images, and pipeline artifacts.
 
-CAESAR-REST and the Slurm environment must agree on the location and visibility of job data, input datasets, models and pipeline artifacts.
+The cluster-side batch working directory must exist and
+be writable by the configured Slurm execution identity.
 
-See [Slurm deployment](../deployment/slurm.md).
+For persistent Pipeline V2 artifact paths, see
+[Scientific Pipeline V2 configuration](#4-scientific-pipeline-v2-configuration).
+
+See [Slurm deployment](../deployment/slurm.md) for
+the complete scheduler integration requirements.
 
 ## 4. Scientific Pipeline V2 configuration
 
@@ -324,7 +403,26 @@ The parser supports the following primary options:
 | `--dbport` | MongoDB port | `27017` |
 | `--dbname` | MongoDB database name | `caesardb` |
 
-It also supports the same principal Kubernetes connection and Slurm REST connection flags described earlier, along with logging configuration.
+The standalone job monitor supports the same Slurm REST
+connection and authentication options described in
+[Slurm backend options](#3-slurm-backend-options).
+
+This includes local JWT signing, externally issued token
+files, and SSH-based token acquisition, with the same
+automatic authentication provider selection.
+
+The monitor maintains an independent process-local token
+cache and acquires or renews credentials separately from
+the REST application.
+
+The monitor does not require Slurm job submission options,
+such as the target partition or accounting account.
+
+Kubernetes connection options and logging configuration
+are also supported.
+
+See [Job monitoring](../deployment/job-monitoring.md)
+for complete startup and systemd deployment examples.
 
 An illustrative invocation is:
 
