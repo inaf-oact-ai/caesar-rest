@@ -61,3 +61,25 @@ def test_bulk_registration_requires_nonempty_list():
 	with pytest.raises(manager.PipelineError) as exc:
 		bulk_registration.validate_request({'items': []})
 	assert exc.value.status == 400
+	
+def test_directory_member_routes_are_available():
+	"""Expose read-only directory-member access for explicit pipeline runs."""
+	app = Flask(__name__)
+	app.register_blueprint(pipeline_bp)
+
+	registered = {
+		(rule.rule, method)
+		for rule in app.url_map.iter_rules()
+		for method in rule.methods
+	}
+
+	prefix = (
+		'/caesar/api/v1.0/pipelines/<pipeline_id>'
+		'/nodes/<node_id>/runs/<run_id>/artifacts/<int:index>'
+	)
+
+	assert (prefix + '/members', 'GET') in registered
+	assert (prefix + '/member', 'GET') in registered
+
+	assert (prefix + '/members', 'POST') not in registered
+	assert (prefix + '/member', 'POST') not in registered	

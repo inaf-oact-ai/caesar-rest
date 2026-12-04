@@ -87,6 +87,44 @@ artifact readiness and binding validation.
 CAESAR-REST does not rank scientific experiments or choose their
 preferred outputs. MAASAI retains responsibility for scientific evaluation.
 
+#### Retained directory-member evidence
+
+MAASAI may inspect lightweight scientific evidence stored inside an
+existing registered retained directory artifact.
+
+Use explicit pipeline, node, run and artifact identities rather than
+selected-run aliases when assessing or comparing candidate experiments.
+
+The artifact registry exposes directory kind and available directory
+counts without expanding every member into a top-level artifact.
+
+Directory-member discovery uses the retained manifest listing endpoint.
+Individual file payloads are retrieved through the exact member endpoint.
+
+Preserve the following provenance for retrieved directory-member evidence:
+
+- Pipeline identity.
+- Node identity.
+- Explicit run identity.
+- Parent artifact index and logical identity.
+- Parent manifest SHA-256 digest.
+- Exact relative member path.
+- Member SHA-256 digest.
+- Member size.
+
+The client must independently validate downloaded member contents.
+
+Apply independent client-side evidence selection and retrieval budgets.
+Do not download entire scientific directories or every available
+directory member simply because the manifest can be listed.
+
+Manifest verification is distinct from member-content verification.
+Only successfully retrieved and independently verified members may be
+represented as available scientific evidence.
+
+Directory-member inspection does not imply scientific acceptance,
+preferred-run selection or authorization of downstream processing.
+
 ## 3. OXKAT workflow across four science targets
 
 ```text

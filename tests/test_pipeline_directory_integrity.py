@@ -3,9 +3,16 @@ import json
 
 import pytest
 
-from caesar_rest.pipeline.artifacts.directory_retention import DirectoryRetentionError, copy_directory_artifact
-from caesar_rest.pipeline.artifacts.directory_integrity import DirectoryIntegrityError, verify_directory_artifact
+from caesar_rest.pipeline.artifacts.directory_retention import (
+	DirectoryRetentionError, 
+	copy_directory_artifact,
+)
 
+from caesar_rest.pipeline.artifacts.directory_integrity import (
+	DirectoryIntegrityError,
+	verify_directory_artifact,
+	verify_directory_manifest
+)
 
 def build(tmp_path):
 	source = tmp_path / 'source.ms'
@@ -82,3 +89,111 @@ def test_rejects_manifest_directory_symlink(tmp_path):
 	(base / '0000' / 'ANTENNA').symlink_to(base / '0000' / 'EMPTY')
 	with pytest.raises(DirectoryIntegrityError):
 		verify_directory_artifact(str(base), 0, record)
+		
+def test_manifest_verification_default_representation_is_unchanged(tmp_path):
+	"""Existing callers must not receive the complete manifest by default."""
+	base, record = build(tmp_path)
+
+	result = verify_directory_manifest(str(base), 0, record)
+
+	assert result == {
+		'verified': True,
+		'index': 0,
+		'size_bytes': 10,
+		'file_count': 2,
+		'directory_count': 2
+	}
+
+
+def test_manifest_verification_returns_verified_entries_when_requested(tmp_path):
+	"""Expose only the entries from the integrity-verified manifest."""
+	base, record = build(tmp_path)
+
+	result = verify_directory_manifest(
+		str(base),
+		0,
+		record,
+		include_entries=True
+	)
+
+	expected = json.loads(
+		(base / '0000.manifest.json').read_text(encoding='utf-8')
+	)
+
+	assert result['verified'] is True
+	assert result['manifest_entries'] == expected['entries']
+
+
+def test_manifest_only_verification_does_not_hash_member_contents(tmp_path):
+	"""Manifest discovery must not rehash an entire retained directory."""
+	base, record = build(tmp_path)
+
+	# Change one retained member without modifying its registered manifest.
+	(base / '0000' / 'table.dat').write_bytes(b'HELLO')
+
+	result = verify_directory_manifest(
+		str(base),
+		0,
+		record,
+		include_entries=True
+	)
+
+	assert result['verified'] is True
+
+	# Full scientific directory verification remains authoritative
+	# for downstream consumption and must detect this modification.
+	with pytest.raises(DirectoryIntegrityError):
+		verify_directory_artifact(str(base), 0, record)
+
+
+def test_manifest_verification_enforces_directory_depth(tmp_path):
+	"""Reject retained manifests exceeding the configured directory depth."""
+	base, record = build(tmp_path)
+
+	manifest_path = base / '0000.manifest.json'
+	manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+
+	# Introduce a structurally valid but excessively deep entry.
+	manifest['entries'].append({
+		'path': 'ANTENNA/deeper/',
+		'kind': 'directory'
+	})
+
+	manifest['directory_count'] += 1
+	record['directory_count'] += 1
+
+	payload = json.dumps(
+		manifest,
+		sort_keys=True,
+		separators=(',', ':'),
+		ensure_ascii=False
+	).encode('utf-8')
+
+	manifest_path.write_bytes(payload)
+	record['manifest_sha256'] = hashlib.sha256(payload).hexdigest()
+
+	with pytest.raises(
+		DirectoryIntegrityError,
+		match='Directory manifest depth limit exceeded'
+	):
+		verify_directory_manifest(
+			str(base),
+			0,
+			record,
+			max_depth=1,
+			include_entries=True
+		)
+
+
+def test_invalid_manifest_entry_inclusion_setting_is_rejected(tmp_path):
+	"""The optional representation flag must be an explicit boolean."""
+	base, record = build(tmp_path)
+
+	with pytest.raises(DirectoryIntegrityError):
+		verify_directory_manifest(
+			str(base),
+			0,
+			record,
+			include_entries='true'
+		)
+				

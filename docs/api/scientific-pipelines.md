@@ -908,6 +908,81 @@ Directory artifacts are not ordinary downloadable files.
 
 For downstream scientific execution, use the managed artifact-binding mechanism rather than attempting to download and reconstruct directories through the REST client.
 
+### 12.6.1 List and retrieve retained directory members
+
+Individual members of a registered retained directory artifact can be
+inspected without downloading or verifying the entire directory contents.
+
+These operations require an explicit pipeline, node, run and artifact
+index. The run must be completed and its registered artifacts retained
+and ready.
+
+The run does not need to be selected as the preferred experiment.
+
+The operations are read-only and owner-scoped.
+
+#### List directory members
+
+GET /pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/members
+
+Optional query parameters:
+
+- offset: zero-based manifest entry offset, default 0.
+- limit: maximum number of returned entries, default 100, maximum 250.
+
+The response contains the parent artifact identity, its verified
+manifest SHA-256 digest, total entry count, returned entry count,
+pagination information and member metadata.
+
+File entries contain their exact relative member path, kind, registered
+size, SHA-256 checksum and an inferred media type.
+
+Directory entries contain their relative path and kind.
+
+The member ordering follows the retained manifest ordering.
+
+If the member metadata budget is reached, the returned page may contain
+fewer entries than requested. Clients must use next_offset to continue
+pagination. A null next_offset indicates that no entries remain.
+
+The listing verifies the manifest but does not open or hash individual
+scientific files. It does not establish that every retained member is
+currently available or unchanged.
+
+#### Download a directory member
+
+GET /pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}
+
+The path query parameter must identify an exact file entry in the
+verified directory manifest.
+
+Nested relative paths are supported. Absolute paths, traversal,
+symbolic links, special files, unsupported control characters and
+unregistered members are rejected.
+
+The server verifies the requested member's size and SHA-256 checksum
+before returning a bounded binary snapshot.
+
+The current maximum downloadable member size is 32 MiB.
+
+The binary response provides these integrity headers:
+
+- X-Artifact-Manifest-SHA256
+- X-Artifact-Member-SHA256
+- X-Artifact-Member-Size
+
+The Content-Type is inferred from the member filename. This does not
+constitute validation of the scientific file format.
+
+Clients should independently verify the downloaded byte count and
+SHA-256 checksum against the previously retrieved manifest metadata.
+
+Directory member access does not register additional artifacts, copy
+retained directories, modify scientific products or change run selection.
+
+It is not a general filesystem browsing service or a replacement for
+scientific artifact binding and downstream private-copy staging.
+
 ### 12.7 Request artifact retention
 
 **Endpoint:**

@@ -144,4 +144,34 @@ def test_get_run_uses_supplied_database_without_flask(monkeypatch):
 			db, 'bob', 'pipeline1', 'getinfo', 'run1'
 		)
 
-	assert exc.value.status == 404		
+	assert exc.value.status == 404
+	
+def test_public_directory_artifact_metadata_is_available():
+	"""Expose directory discovery metadata without physical storage paths."""
+	run = {
+		'artifacts': [{
+			'name': 'diagnostics',
+			'relative_path': 'results/diagnostics',
+			'type': 'application/octet-stream',
+			'role': 'diagnostic',
+			'kind': 'directory',
+			'size_bytes': 1024,
+			'file_count': 4,
+			'directory_count': 1,
+			'storage_path': '/private/storage/0000',
+			'manifest_name': '0000.manifest.json'
+		}]
+	}
+
+	assert access.public_artifacts(run) == [{
+		'index': 0,
+		'name': 'diagnostics',
+		'relative_path': 'results/diagnostics',
+		'type': 'application/octet-stream',
+		'role': 'diagnostic',
+		'kind': 'directory',
+		'size_bytes': 1024,
+		'file_count': 4,
+		'directory_count': 1
+	}]
+		
