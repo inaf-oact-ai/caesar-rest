@@ -28,6 +28,10 @@ from caesar_rest import mongo
 from caesar_rest import celery
 from caesar_rest import jobmgr_kube
 from caesar_rest import jobmgr_slurm
+from caesar_rest.slurm_auth import (
+	add_slurm_auth_arguments,
+	configure_slurm_auth
+)
 
 #### GET SCRIPT ARGS ####
 def str2bool(v):
@@ -103,9 +107,11 @@ def get_args():
 	parser.add_argument('-kube_cafile','--kube_cafile', dest='kube_cafile', default='', required=False, type=str, help='Kube certificate authority file path')
 	parser.add_argument('-kube_keyfile','--kube_keyfile', dest='kube_keyfile', default='', required=False, type=str, help='Kube private key file path')
 	parser.add_argument('-kube_certfile','--kube_certfile', dest='kube_certfile', default='', required=False, type=str, help='Kube certificate file path')
-	
+		
 	# - Slurm scheduler options
-	parser.add_argument('-slurm_keyfile','--slurm_keyfile', dest='slurm_keyfile', default='', required=False, type=str, help='Slurm rest service private key file path')
+	parser.add_argument('-slurm_keyfile','--slurm_keyfile', dest='slurm_keyfile', default='', required=False, type=str, help='Optional Slurm JWT signing key file path')
+	add_slurm_auth_arguments(parser)	# Add Slurm authentication options
+	
 	parser.add_argument('-slurm_user','--slurm_user', dest='slurm_user', default='cirasa', required=False, type=str, help='Username enabled to run in Slurm cluster')
 	parser.add_argument('-slurm_host','--slurm_host', dest='slurm_host', default='localhost', required=False, type=str, help='Slurm cluster host/ipaddress')
 	parser.add_argument('-slurm_port','--slurm_port', dest='slurm_port', default=6820, required=False, type=int, help='Slurm rest service port')
@@ -800,6 +806,15 @@ config.KUBE_KEYFILE= kube_keyfile
 config.KUBE_CERTAUTHFILE= kube_cafile
 
 config.SLURM_KEYFILE= slurm_keyfile
+config.SLURM_TOKEN_FILE= args.slurm_token_file
+config.SLURM_TOKEN_LIFESPAN= args.slurm_token_lifespan
+config.SLURM_TOKEN_REFRESH_MARGIN= args.slurm_token_refresh_margin
+config.SLURM_SSH_HOST= args.slurm_ssh_host
+config.SLURM_SSH_PORT= args.slurm_ssh_port
+config.SLURM_SSH_USER= args.slurm_ssh_user
+config.SLURM_SSH_KEY= args.slurm_ssh_key
+config.SLURM_SSH_KNOWN_HOSTS= args.slurm_ssh_known_hosts
+config.SLURM_SSH_TIMEOUT= args.slurm_ssh_timeout
 config.SLURM_QUEUE= slurm_queue
 config.SLURM_ACCOUNT= slurm_account
 config.SLURM_USER= slurm_user
@@ -965,36 +980,48 @@ if job_scheduler=='kubernetes' and jobmgr_kube is not None:
 #============================================
 if job_scheduler=='slurm' and jobmgr_slurm is not None:
 
-	# - Setting options
+	# - Set connection options
 	jobmgr_slurm.host= config.SLURM_HOST
 	jobmgr_slurm.port= config.SLURM_PORT
 	jobmgr_slurm.api_version= config.SLURM_API_VERSION
 	jobmgr_slurm.rest_scheme= config.SLURM_REST_SCHEME
 	jobmgr_slurm.request_timeout= config.SLURM_REQUEST_TIMEOUT
 
+	# - Set Slurm job submission options
 	jobmgr_slurm.cluster_queue= config.SLURM_QUEUE
 	jobmgr_slurm.cluster_account= config.SLURM_ACCOUNT
 
+	# - Set authentication options
 	jobmgr_slurm.keyfile= config.SLURM_KEYFILE
 	jobmgr_slurm.username= config.SLURM_USER
 
+	configure_slurm_auth(
+		jobmgr_slurm,
+		args
+	)
+
+	# - Set cluster storage paths
 	jobmgr_slurm.cluster_batch_workdir= config.SLURM_BATCH_WORKDIR
 	jobmgr_slurm.cluster_jobdir= config.SLURM_JOB_DIR
 	jobmgr_slurm.cluster_datadir= config.SLURM_DATA_DIR
 	jobmgr_slurm.cluster_modeldir= config.SLURM_MODEL_DIR
 
+	# - Set application storage paths
 	jobmgr_slurm.app_jobdir= config.JOB_DIR
 	jobmgr_slurm.app_datadir= config.UPLOAD_FOLDER
 	jobmgr_slurm.app_modeldir= config.MODEL_DIR
 
-	jobmgr_slurm.max_cores= config.SLURM_MAX_CORE_PER_JOB	
+	# - Set resource limits
+	jobmgr_slurm.max_cores= config.SLURM_MAX_CORE_PER_JOB
 
 	# - Initialize client
 	logger.info("Initializing Slurm job manager ...")
+
 	try:
 		if jobmgr_slurm.initialize()<0:
 			logger.error("Failed to initialize Slurm job manager, see logs!")
 			sys.exit(1)
+
 	except Exception as e:
 		logger.error("Failed to initialize Slurm job manager (err=%s)!" % str(e))
 		sys.exit(1)

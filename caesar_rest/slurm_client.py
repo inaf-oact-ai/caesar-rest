@@ -20,14 +20,20 @@ import math
 
 # - Import additional modules
 import requests
-import jwt
-from jwt import JWT
-from jwt.jwa import HS256
-from jwt.jwk import jwk_from_dict
-from jwt.utils import b64decode,b64encode,get_time_from_int
+#import jwt
+#from jwt import JWT
+#from jwt.jwa import HS256
+#from jwt.jwk import jwk_from_dict
+#from jwt.utils import b64decode,b64encode,get_time_from_int
 
 # - Import CAESAR-REST modules
 from caesar_rest import utils
+from caesar_rest.slurm_auth import (
+	SlurmAuthError,
+	SlurmAuthManager,
+	build_slurm_auth,
+	inspect_token_claims
+)
 
 # - Get logger
 from caesar_rest import logger
@@ -47,7 +53,23 @@ class SlurmJobManager(object):
 		self.api_version= 'v0.0.36'
 		self.rest_scheme= 'http'
 		self.username= ''
-		self.keyfile= ''	 # Path of Slurm REST key file, e.g. /etc/slurm/jwt.key
+		
+		# - Local Slurm REST JWT signing key (optional, e.g. /etc/slurm/jwt.key)
+		self.keyfile= ''
+		
+		# - Authentication configuration
+		self.auth_mode= 'unconfigured'
+		self.token_file= ''
+		self.token_lifespan= 3600
+		self.token_refresh_margin= 120
+
+		# - SSH token provider configuration
+		self.ssh_host= ''
+		self.ssh_port= 22
+		self.ssh_user= ''
+		self.ssh_key= ''
+		self.ssh_known_hosts= '~/.ssh/known_hosts'
+		self.ssh_timeout= 15		
 	
 		# - Options to be set for job submission
 		self.cluster_queue= ''
@@ -66,7 +88,8 @@ class SlurmJobManager(object):
 		# - Options read or automatically computed from others
 		self.cluster_url= ''
 		self.key= ''
-		self.token= '' # JWT token
+		self._auth= SlurmAuthManager()
+		#self.token= '' # JWT token
 		self.request_timeout= 10
 
 
@@ -152,9 +175,9 @@ class SlurmJobManager(object):
 	##   INITIALIZE
 	#############################
 	def initialize(self):
-		""" Initialize client """
+		""" Initialize Slurm REST client. """
 
-		# - Check if required field were set
+		# - Check mandatory connection options
 		if self.username=="":
 			logger.warn("Empty cluster username given, check given app options!")
 			return -1
@@ -163,23 +186,13 @@ class SlurmJobManager(object):
 			logger.warn("Empty cluster hostname given, check given app options!")
 			return -1
 
-		if self.keyfile=="":
-			logger.warn("Empty Slurm key file given, check given app options!")
-			return -1
-
-		if not os.path.isfile(self.keyfile):
-			logger.warn("Slurm key file %s not existing on filesystem!" % self.keyfile)
-			return -1
-
 		# - Validate HTTP request timeout
 		if (
 			type(self.request_timeout) not in (int, float)
 			or not math.isfinite(self.request_timeout)
-			or self.request_timeout <= 0
+			or self.request_timeout<=0
 		):
-			logger.error(
-				'Invalid Slurm REST request timeout'
-			)
+			logger.error('Invalid Slurm REST request timeout')
 			return -1
 
 		# - Set cluster REST URL
@@ -187,198 +200,203 @@ class SlurmJobManager(object):
 			self.set_cluster_url()
 
 		except ValueError as e:
-			logger.error(
-				'Invalid Slurm REST configuration (err=%s)'
-				% str(e)
+			logger.error('Invalid Slurm REST configuration (err=%s)' % str(e))
+			return -1
+
+		logger.info('Slurm controller REST URL: %s' % self.cluster_url)
+
+		# - Initialize authentication provider
+		try:
+			self._auth= build_slurm_auth(self)
+
+			self.key= getattr(
+				self._auth.provider,
+				'key',
+				''
 			)
+
+		except SlurmAuthError as e:
+			logger.error('Invalid Slurm authentication configuration (err=%s)' % str(e))
 			return -1
 
-		logger.info(
-			'Slurm controller REST URL: %s'
-			% self.cluster_url
-		)
+		# - Report selected authentication mode
+		logger.info('Slurm authentication mode: %s' % self.auth_mode)
 
-		# - Read private key
-		if self.read_key()<0:
-			logger.warn("Failed to read Slurm rest private key!")
-			return -1
-
-		# - Generate a token
+		# - Obtain initial authentication token
 		if self.generate_token()<0:
-			logger.warn("Failed to generate Slurm JWT token!")
+			logger.error('Failed to obtain initial Slurm JWT')
 			return -1
 
-		# ...
-		# ...
-
 		return 0
-
-	
-
-	#############################
-	##   READ KEY
-	#############################
-	def read_key(self):
-		""" Read private key """
+			
+	####################################
+	##   SLURM AUTHENTICATION
+	####################################
+	@property
+	def token(self):
+		""" Return the current cached JWT. """
 		
-		# - Read private key
-		try:
-			with open(self.keyfile, "rb") as f:
-				priv_key= f.read()
-				self.key = jwk_from_dict({'kty': 'oct', 'k': b64encode(priv_key)})
+		return self._auth.token
 
-		except Exception as e:
-			logger.warn("Failed to read private key from file %s (err=%s)!" % (self.keyfile,str(e)))
+	@token.setter
+	def token(self, value):
+		""" Set cached JWT (compatibility interface). """
+
+		with self._auth.lock:
+			self._auth.token= value
+
+
+	def read_key(self):
+		""" Initialize legacy local signing provider. """
+
+		# - A signing key must be explicitly configured
+		if not self.keyfile:
+			logger.warn('No local Slurm signing key configured')
+			return -1
+
+		try:
+			self._auth= build_slurm_auth(self)
+			self.key= self._auth.provider.key
+
+		except SlurmAuthError as e:
+			logger.warn('Failed to initialize Slurm signing key (err=%s)' % str(e))
 			return -1
 
 		return 0
 
-	
 
-	####################################
-	##   GENERATE/VALIDAT AUTH TOKEN
-	####################################
-	def generate_token(self, duration=3600):
-		""" Generate a token for user from key with duration in seconds """
+	def generate_token(self, duration=None):
+		""" Obtain a new token from the configured provider. """
 
-		# - Taken from https://slurm.schedmd.com/jwt.html#:~:text=Version%2020.11-,JSON%20Web%20Tokens%20(JWT)%20Authentication,connecting%20to%20slurmctld%20and%20slurmdbd.
-		now= time.time()
-		expiration_time= int(now + int(duration))
-		message = {
-			"exp": expiration_time,
-			"iat": int(now),
-			"sun": self.username
-		}
-
-		# - Generate token
-		jwt_token= ''
 		try:
-			jwt_instance = JWT()
-			jwt_token= jwt_instance.encode(message, self.key, alg='HS256')
-		except Exception as e:
-			logger.warn("Failed to generate token (err=%s)" % str(e))
-			return -1
+			self._auth.refresh(duration=duration)
 
-		if jwt_token=="" or jwt_token is None:
-			logger.warn("Generate token is empty string or None, something went wrong, do not update token!")
-			return -1
-		else:
-			self.token= jwt_token
-
-		# - Check token
-		if not self.is_token_valid():
-			logger.warn("Generated token is invalid, set to empty string.")
-			self.token= ""
+		except SlurmAuthError as e:
+			logger.warn('Failed to obtain Slurm JWT (err=%s)' % str(e))
 			return -1
 
 		return 0
+
 
 	def is_token_active(self):
-		""" Check if token is valid and not expired """
+		""" Check whether the cached token can still be used. """
 
-		payload= self.decode_token(verify=True, check_exp=True)
-		if payload is None:
-			return False
+		return self._auth.is_active()
 
-		return True
-	
+
 	def is_token_valid(self):
-		""" Check if token is valid """
+		"""
+		Check token identity and structure.
 
-		payload= self.decode_token(verify=True)
-		if payload is None:
+		Locally generated tokens are also signature verified.
+		Externally issued tokens are authenticated by Slurm.
+		"""
+
+		try:
+			self._auth.inspect(check_time=False)
+
+		except SlurmAuthError:
 			return False
 
 		return True
-		
+
+
 	def is_token_expired(self):
-		""" Check if token is valid and expired """
+		""" Check whether the token is expired or unusable. """
 
-		payload= self.decode_token(verify=False, check_exp=True)
-		if payload is None:
-			return True
+		return self._auth.time_left()<=0
 
-		return False
-		
 
 	def decode_token(self, verify=True, check_exp=False):
-		""" Check if token is valid """
+		"""
+		Decode token claims.
 
-		signing_key= None
-		if verify:
-			signing_key= self.key
+		Signature verification is available only in local_key
+		mode. External token claims can be inspected with
+		verify=False, but are not authenticated locally.
+		"""
 
 		try:
-			jwt_instance = JWT()
-			payload = jwt_instance.decode(
-				self.token, 
-				key=signing_key, 
-				algorithms=["HS256"],
-				do_verify=verify,
-				do_time_check=check_exp
+			if verify:
+				provider= self._auth.provider
+
+				if (
+					provider is None
+					or not provider.verifies_signature
+				):
+					return None
+
+				return self._auth.inspect(
+					check_time=check_exp
+				)
+
+			return inspect_token_claims(
+				self.token,
+				self.username,
+				check_time=check_exp
 			)
-			#print(payload)
-	
-		except jwt.exceptions.JWTDecodeError as e:
-			logger.warn("Failed to decode token (err=%s)" % str(e))
+
+		except SlurmAuthError:
 			return None
 
-		except Exception as e:
-			logger.warn("Exception caught when decoding token (err=%s)" % str(e))
-			return None
-
-		return payload
 
 	def get_token_time_left(self):
-		""" Returns the number of seconds left before token expiration """
+		""" Return seconds before token expiration. """
 
-		# - Get token payload
-		payload= self.decode_token(verify=True, check_exp=True)
-		if payload is None:
-			logger.warn("Current token is not valid or expired, cannot get expiration time data!")
-			return -999
+		return self._auth.time_left()
 
-		# - Get expiration time date
-		if 'exp' not in payload:
-			logger.warn("Cannot find exp field in token payload!")
-			return -999
 
-		try:
-			expiration_date= get_time_from_int(payload['exp'])
-		except TypeError:
-			logger.warn("Invalid expired time field read (expected int)!")
-			return -999
+	def renew_token(
+		self,
+		time_to_expire_thr=None,
+		duration=None
+	):
+		""" Renew the token when required. """
 
-		# - Compute time diff wrt now
-		now = datetime.now(timezone.utc)
-		tdiff= expiration_date-now
-		tdiff_sec= tdiff.total_seconds()
+		with self._auth.lock:
 
-		print("tdiff")
-		print(tdiff)
+			# - Use configured threshold by default
+			if time_to_expire_thr is None:
+				if self.is_token_active():
+					return 0
 
-		return tdiff_sec
-		
+			else:
+				tdiff= self.get_token_time_left()
 
-	def renew_token(self, time_to_expire_thr=30, duration=3600):
-		""" Regenerate token if expiration time is less then given threshold """
+				if tdiff>time_to_expire_thr:
+					return 0
 
-		# - Check time left
-		tdiff= self.get_token_time_left()
-		status= 0
-		if tdiff<=0:
-			logger.info("Current token is invalid or expired, regenerating ...")
-			status= self.generate_token(duration)
+			return self.generate_token(
+				duration=duration
+			)
 
-		elif tdiff>0 and tdiff<time_to_expire_thr:
-			logger.info("Current token is about to expire (tdiff=%f), regenerating ..." % tdiff)
-			status= self.generate_token(duration)
-		
-		else:
-			logger.debug("Current token is still valid (expiring in %f seconds) ..." % tdiff)
-			status= 0
 
-		return status
+	def invalidate_token(self):
+		""" Discard the cached authentication token. """
+
+		self._auth.invalidate()
+
+
+	def get_auth_headers(self):
+		""" Return REST authentication headers. """
+
+		with self._auth.lock:
+
+			# - Refresh expired or nearly expired tokens
+			if not self.is_token_active():
+
+				if self.generate_token()<0:
+					return None
+
+			# - Construct request-specific header dictionary
+			headers= {
+				'Content-Type': 'application/json',
+				'X-SLURM-USER-NAME': self.username,
+				'X-SLURM-USER-TOKEN': self.token
+			}
+
+			return headers	
+	
 
 	#############################
 	##   SUBMIT JOB
@@ -396,21 +414,13 @@ class SlurmJobManager(object):
 		##  }
 		#####################################
 
-		# - Check token is active
-		if not self.is_token_active():
-			logger.warn("Slurm rest auth token not valid or expired, regenerating it ...", action="submitjob")
-			if self.generate_token()<0:
-				logger.warn("Failed to regenerate Slurm auth token, cannot submit job!", action="submitjob")
-				return None
-		 
+		# - Obtain authenticated REST headers
+		headers= self.get_auth_headers()
 
-		# - Set header
-		headers = {
-			'Content-Type': 'application/json',
-			'X-SLURM-USER-NAME': self.username,
-			'X-SLURM-USER-TOKEN': self.token,
-		}
-
+		if headers is None:
+			logger.warn('Failed to obtain Slurm REST authentication headers', action='submitjob')
+			return None
+			
 		# - Set url
 		url= self.cluster_url + '/job/submit'
 
@@ -938,20 +948,12 @@ class SlurmJobManager(object):
 		except (TypeError, ValueError, OverflowError):
 			return None
 
-		# - Reuse the existing JWT lifecycle.
-		if not self.is_token_active():
-			if self.generate_token() < 0:
-				logger.warn(
-					'Cannot refresh Slurm REST token for accounting',
-					action='jobstatus'
-				)
-				return None
+		# - Obtain authenticated REST headers
+		headers= self.get_auth_headers()
 
-		headers = {
-			'Content-Type': 'application/json',
-			'X-SLURM-USER-NAME': self.username,
-			'X-SLURM-USER-TOKEN': self.token
-		}
+		if headers is None:
+			logger.warn('Failed to obtain Slurm REST authentication headers for accounting', action='jobstatus')
+			return None
 
 		# - The configured controller URL usually ends with /slurm/v0.0.36.
 		# - SlurmDB uses the same server with /slurmdb/v0.0.36.
@@ -959,10 +961,7 @@ class SlurmJobManager(object):
 		controller_suffix= '/slurm/%s' % self.api_version
 
 		if not self.cluster_url.endswith(controller_suffix):
-			logger.warn(
-				'Unsupported Slurm controller URL for accounting',
-				action='jobstatus'
-			)
+			logger.warn('Unsupported Slurm controller URL for accounting', action='jobstatus')
 			return None
 
 		base_url= self.cluster_url[:-len(controller_suffix)]
@@ -1036,20 +1035,13 @@ class SlurmJobManager(object):
 			logger.warn("Given input list of job pids is empty or None!")
 			return None
 
-		# - Check token is active
-		if not self.is_token_active():
-			logger.warn("Slurm rest auth token not valid or expired, regenerating it ...", action="jobstatus")
-			if self.generate_token()<0:
-				logger.warn("Failed to regenerate Slurm auth token, cannot submit job!", action="jobstatus")
-				return None
-		 
-		# - Set header
-		headers = {
-			'Content-Type': 'application/json',
-			'X-SLURM-USER-NAME': self.username,
-			'X-SLURM-USER-TOKEN': self.token,
-		}
+		# - Obtain authenticated REST headers
+		headers= self.get_auth_headers()
 
+		if headers is None:
+			logger.warn('Failed to obtain Slurm REST authentication headers', action='jobstatus')
+			return None
+			
 		# - Set url
 		url= self.cluster_url + '/jobs'
 
@@ -1116,19 +1108,12 @@ class SlurmJobManager(object):
 	def get_job_status(self, job_pid):
 		""" Retrieve job status """
 
-		# - Check token is active
-		if not self.is_token_active():
-			logger.warn("Slurm rest auth token not valid or expired, regenerating it ...", action="jobstatus")
-			if self.generate_token()<0:
-				logger.warn("Failed to regenerate Slurm auth token, cannot submit job!", action="jobstatus")
-				return None
-		 
-		# - Set header
-		headers = {
-			'Content-Type': 'application/json',
-			'X-SLURM-USER-NAME': self.username,
-			'X-SLURM-USER-TOKEN': self.token,
-		}
+		# - Obtain authenticated REST headers
+		headers= self.get_auth_headers()
+
+		if headers is None:
+			logger.warn('Failed to obtain Slurm REST authentication headers', action='jobstatus')
+			return None		
 
 		# - Set url
 		url= self.cluster_url + '/job/' + job_pid
@@ -1267,19 +1252,12 @@ class SlurmJobManager(object):
 	def delete_job(self, job_pid):
 		""" Cancel a job """
 		
-		# - Check token is active
-		if not self.is_token_active():
-			logger.warn("Slurm rest auth token not valid or expired, regenerating it ...", action="canceljob")
-			if self.generate_token()<0:
-				logger.warn("Failed to regenerate Slurm auth token, cannot submit job!", action="canceljob")
-				return None
-		 
-		# - Set header
-		headers = {
-			'Content-Type': 'application/json',
-			'X-SLURM-USER-NAME': self.username,
-			'X-SLURM-USER-TOKEN': self.token,
-		}
+		# - Obtain authenticated REST headers
+		headers= self.get_auth_headers()
+
+		if headers is None:
+			logger.warn('Failed to obtain Slurm REST authentication headers', action='canceljob')
+			return None
 
 		# - Set url
 		url= self.cluster_url + '/job/' + job_pid
