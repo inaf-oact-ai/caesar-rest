@@ -1,10 +1,10 @@
 #! /usr/bin/env python
 
 __title__ = 'caesar_rest'
-__version__ = '1.10.0'
+__version__ = '1.10.1'
 __author__ = 'Simone Riggi'
 __license__ = 'GPL3'
-__date__ = '2026-12-04'
+__date__ = '2026-12-05'
 __copyright__ = 'Copyright 2020 by Simone Riggi - INAF'
 
 
