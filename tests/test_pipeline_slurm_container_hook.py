@@ -3,7 +3,7 @@ import subprocess
 import unittest
 
 from caesar_rest.slurm_client import SlurmJobManager
-
+from caesar_rest.slurm_environment import SlurmExecutionEnvironment
 
 class ContainerSlurmHookTests(unittest.TestCase):
 	def manager(self):
@@ -121,6 +121,101 @@ class ContainerSlurmHookTests(unittest.TestCase):
 		self.assertIn('staging_spec.json', script)
 		self.assertNotIn('caesar-pipeline-worker.pyz', script)
 		self.assertNotIn('pipeline_container_execution.py', script)
+
+	def test_legacy_job_uses_configured_runtime(self):
+
+		m= self.manager()
+
+		m.execution_environment= SlurmExecutionEnvironment(
+			module_init='/etc/profile.d/modules.sh',
+			modules='Python-3.12.9,singularity-4.3.1',
+			container_executable='/opt/tools/singularity/bin/singularity'
+		)
+
+		body= m.create_job(
+			image='/opt/images/science.sif',
+			job_args='--stage=GET_INFO',
+			inputfile='/storage/data/input.ms',
+			job_name='testjob',
+			job_outdir='/storage/jobs/owner/job_test'
+		)
+
+		self.assertIsNotNone(body)
+
+		payload= json.loads(body)
+		script= payload['script']
+
+		self.assertIn(
+			'source /etc/profile.d/modules.sh',
+			script
+		)
+
+		self.assertIn(
+			'/opt/tools/singularity/bin/singularity run',
+			script
+		)
+
+		self.assertLess(
+			script.index('module load singularity-4.3.1'),
+			script.index('/opt/tools/singularity/bin/singularity run')
+		)
+
+		self.assertEqual(
+			payload['job']['environment']['CAESAR_CONTAINER_EXECUTABLE'],
+			'/opt/tools/singularity/bin/singularity'
+		)
+
+		self.assertEqual(
+			subprocess.run(
+				['bash', '-n'],
+				input=script,
+				text=True,
+				capture_output=True
+			).returncode,
+			0
+		)
+
+
+	def test_staged_job_initializes_modules_before_worker(self):
+
+		m= self.manager()
+
+		m.execution_environment= SlurmExecutionEnvironment(
+			module_init='/etc/profile.d/modules.sh',
+			modules='Python-3.12.9,singularity-4.3.1',
+			container_executable='/opt/bin/singularity'
+		)
+
+		p= self.preparation()
+		p['python_executable']= '/opt/python/bin/python3'
+
+		body= m.create_job(
+			image='/opt/images/science.sif',
+			job_args='--stage=GET_INFO',
+			inputfile='/storage/data/input.ms',
+			job_name='testjob',
+			job_outdir='/storage/jobs/owner/job_test',
+			preparation=p
+		)
+
+		self.assertIsNotNone(body)
+
+		payload= json.loads(body)
+		script= payload['script']
+
+		self.assertLess(
+			script.index('module load singularity-4.3.1'),
+			script.index('sha256sum')
+		)
+
+		self.assertIn('/opt/python/bin/python3', script)
+		self.assertIn(' prepare ', script)
+		self.assertIn(' execute ', script)
+
+		self.assertEqual(
+			payload['job']['environment']['CAESAR_CONTAINER_EXECUTABLE'],
+			'/opt/bin/singularity'
+		)
 
 if __name__ == '__main__':
 	unittest.main()

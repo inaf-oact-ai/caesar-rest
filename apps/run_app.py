@@ -32,6 +32,10 @@ from caesar_rest.slurm_auth import (
 	add_slurm_auth_arguments,
 	configure_slurm_auth
 )
+from caesar_rest.slurm_environment import (
+	add_slurm_environment_arguments,
+	configure_slurm_environment
+)
 
 #### GET SCRIPT ARGS ####
 def str2bool(v):
@@ -111,6 +115,7 @@ def get_args():
 	# - Slurm scheduler options
 	parser.add_argument('-slurm_keyfile','--slurm_keyfile', dest='slurm_keyfile', default='', required=False, type=str, help='Optional Slurm JWT signing key file path')
 	add_slurm_auth_arguments(parser)	# Add Slurm authentication options
+	add_slurm_environment_arguments(parser)	# Add Slurm batch environment options
 	
 	parser.add_argument('-slurm_user','--slurm_user', dest='slurm_user', default='cirasa', required=False, type=str, help='Username enabled to run in Slurm cluster')
 	parser.add_argument('-slurm_host','--slurm_host', dest='slurm_host', default='localhost', required=False, type=str, help='Slurm cluster host/ipaddress')
@@ -817,6 +822,10 @@ config.SLURM_SSH_KNOWN_HOSTS= args.slurm_ssh_known_hosts
 config.SLURM_SSH_TIMEOUT= args.slurm_ssh_timeout
 config.SLURM_QUEUE= slurm_queue
 config.SLURM_ACCOUNT= slurm_account
+config.SLURM_MODULE_INIT= args.slurm_module_init
+config.SLURM_MODULE_PATHS= args.slurm_module_paths
+config.SLURM_MODULES= args.slurm_modules
+config.SLURM_CONTAINER_EXECUTABLE= args.slurm_container_executable
 config.SLURM_USER= slurm_user
 config.SLURM_HOST= slurm_host
 config.SLURM_PORT= slurm_port
@@ -991,14 +1000,18 @@ if job_scheduler=='slurm' and jobmgr_slurm is not None:
 	jobmgr_slurm.cluster_queue= config.SLURM_QUEUE
 	jobmgr_slurm.cluster_account= config.SLURM_ACCOUNT
 
+	# - Configure Slurm batch execution environment
+	try:
+		configure_slurm_environment(jobmgr_slurm, args)
+		
+	except ValueError as e:
+		logger.error('Invalid Slurm execution environment configuration (err=%s)' % str(e))
+		sys.exit(1)
+
 	# - Set authentication options
 	jobmgr_slurm.keyfile= config.SLURM_KEYFILE
 	jobmgr_slurm.username= config.SLURM_USER
-
-	configure_slurm_auth(
-		jobmgr_slurm,
-		args
-	)
+	configure_slurm_auth(jobmgr_slurm, args)
 
 	# - Set cluster storage paths
 	jobmgr_slurm.cluster_batch_workdir= config.SLURM_BATCH_WORKDIR

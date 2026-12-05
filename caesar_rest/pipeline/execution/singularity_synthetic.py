@@ -13,7 +13,7 @@ from pathlib import Path
 from pipeline_runtime.staging import StagingError
 from pipeline_runtime.resolver import resolve_staged_inputs
 from pipeline_runtime.paths import map_staged_inputs, map_host_path
-
+from pipeline_runtime.container_runtime import container_executable
 
 # A fixed program executed IN the container. Positional parameters are paths,
 # passed as argv (not interpolated into shell source).
@@ -49,32 +49,44 @@ def singularity_synthetic_command(workspace, image, container_workspace, runner_
 
 def execute(workspace, image, container_workspace, runner=subprocess.run):
 	"""Resolve READY inputs and run immutable synthetic command in container."""
+	
+	# - Resolve trusted deployment container runtime
+	runtime_executable= container_executable()
+		
 	_clean_abs(workspace, 'workspace')
 	_clean_abs(image, 'image')
 	_clean_abs(container_workspace, 'container_workspace')
 	if container_workspace == '/':
 		raise ValueError('Container workspace cannot be /')
+		
 	base = Path(workspace)
 	if base.is_symlink() or not base.is_dir():
 		raise StagingError('Private workspace missing or symlinked')
+	
 	# Do not let callers substitute a different workspace through a symlink.
 	if str(base.resolve(strict=True)) != workspace:
 		raise StagingError('Workspace path is not canonical')
+	
 	if not Path(image).is_file() or Path(image).is_symlink():
 		raise StagingError('Trusted Singularity image is missing or symlinked')
+	
 	paths = resolve_staged_inputs(workspace, required_names=['image.fits', 'solutions.tbl'])
 	binds = [{'source': workspace, 'destination': container_workspace}]
 	mapped = map_staged_inputs(paths, workspace, binds)
 	output = base / 'singularity_synthetic.json'
+	
 	if output.exists() or output.is_symlink():
 		raise StagingError('Synthetic result already exists')
+	
 	mapped_output = map_host_path(str(output), workspace, binds)
+	
 	argv = [
-		'singularity', 'exec', '--containall', '--no-home',
+		runtime_executable, 'exec', '--containall', '--no-home',
 		'--bind', workspace + ':' + container_workspace + ':rw',
 		image, '/bin/sh', '-c', _SYNTHETIC_SH, 'caesar-synthetic',
 		mapped['image.fits'], mapped['solutions.tbl'], mapped_output
 	]
+	
 	return runner(argv, check=False).returncode
 
 

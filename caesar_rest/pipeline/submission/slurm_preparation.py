@@ -6,6 +6,10 @@ paths are not passed to application-specific runners by this increment.
 import os
 import shlex
 
+from caesar_rest.slurm_environment import (
+	SlurmExecutionEnvironment,
+	execution_environment
+)
 
 def preparation_command(spec_path, workspace, runner_path, python_executable='/usr/bin/python3'):
 	"""Return a shell-safe CLI command for a trusted spec in one workspace."""
@@ -19,11 +23,37 @@ def preparation_command(spec_path, workspace, runner_path, python_executable='/u
 	                                         '--spec', spec_path, '--workspace', workspace))
 
 
-def preparation_script(spec_path, workspace, runner_path, python_executable='/usr/bin/python3'):
-	"""Fail closed: preparation-only job; no Singularity call."""
-	return '#!/bin/bash\nset -e\n' + preparation_command(
-		spec_path, workspace, runner_path, python_executable
-	) + '\n'
+def preparation_script(
+		spec_path,
+		workspace,
+		runner_path,
+		python_executable='/usr/bin/python3',
+		batch_environment=None):
+	"""Fail closed: preparation-only job; no container execution."""
+
+	if batch_environment is None:
+		batch_environment= SlurmExecutionEnvironment()
+
+	if not isinstance(
+		batch_environment,
+		SlurmExecutionEnvironment
+	):
+		raise ValueError(
+			'Invalid Slurm execution environment configuration'
+		)
+
+	return (
+		batch_environment.preamble(
+			fail_fast=True
+		)
+		+ preparation_command(
+			spec_path,
+			workspace,
+			runner_path,
+			python_executable
+		)
+		+ '\n'
+	)
 
 
 def build_preparation_job(
@@ -51,13 +81,14 @@ def build_preparation_job(
 	# - Validate scheduler configuration
 	if manager.check_submit_vars() < 0:
 		raise ValueError('Slurm manager is not configured')
+		
+	# - Retrieve validated batch execution environment
+	batch_environment= execution_environment(manager)		
 
 	# - Build job properties
 	job = {
 		'name': job_name,
-		'environment': {
-			'PATH': '/bin:/usr/bin/:/usr/local/bin/'
-		},
+		'environment': batch_environment.job_environment(),
 		'current_working_directory': manager.cluster_batch_workdir,
 		'cpus_per_task': 1,
 		'tasks': 1
@@ -76,8 +107,10 @@ def build_preparation_job(
 			spec_path,
 			workspace,
 			runner_path,
-			python_executable
+			python_executable,
+			batch_environment=batch_environment
 		),
 		'job': job
 	})
+	
 

@@ -6,7 +6,7 @@ from unittest.mock import patch
 from pipeline_runtime.stage_runner import prepare, main
 from pipeline_runtime.staging import StagingError
 from caesar_rest.pipeline.submission.slurm_preparation import preparation_script
-
+from caesar_rest.slurm_environment import SlurmExecutionEnvironment
 
 class PreparationTests(unittest.TestCase):
 	def test_multiple_inputs(self):
@@ -71,6 +71,7 @@ class SlurmPayloadTests(unittest.TestCase):
 		from caesar_rest.pipeline.submission.slurm_preparation import build_preparation_job
 		mgr = Mock()
 		mgr.check_submit_vars.return_value = 0
+		mgr.execution_environment= SlurmExecutionEnvironment()
 		mgr.cluster_batch_workdir = '/cluster/batchlogs'
 		mgr.cluster_queue = 'compute'
 		mgr.cluster_account = 'caesar-project'		
@@ -90,3 +91,47 @@ class SlurmPayloadTests(unittest.TestCase):
 				
 		self.assertIn('set -e', body['script'])
 		self.assertNotIn('singularity', body['script'])
+		
+	def test_preparation_job_loads_configured_modules(self):
+
+		from unittest.mock import Mock
+		from caesar_rest.pipeline.submission.slurm_preparation import (
+			build_preparation_job
+		)
+
+		mgr= Mock()
+
+		mgr.check_submit_vars.return_value= 0
+		mgr.cluster_batch_workdir= '/cluster/batchlogs'
+		mgr.cluster_queue= ''
+		mgr.cluster_account= ''
+
+		mgr.execution_environment= SlurmExecutionEnvironment(
+			module_init='/etc/profile.d/modules.sh',
+			modules='Python-3.12.9'
+		)
+
+		body= json.loads(
+			build_preparation_job(
+				mgr,
+				'test_123',
+				'/jobs/job_123/staging_spec.json',
+				'/jobs/job_123',
+				'/opt/stage.py',
+				python_executable='/opt/python/bin/python3'
+			)
+		)
+
+		script= body['script']
+
+		self.assertIn(
+			'module load Python-3.12.9',
+			script
+		)
+
+		self.assertLess(
+			script.index('module load Python-3.12.9'),
+			script.index('/opt/python/bin/python3')
+		)
+
+		self.assertNotIn('singularity run', script)		

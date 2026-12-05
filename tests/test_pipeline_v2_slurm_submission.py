@@ -7,7 +7,7 @@ import pytest
 from caesar_rest.pipeline.submission import slurm_submission as submission
 from caesar_rest.pipeline.submission import job_binding as binding
 from caesar_rest.pipeline import manager
-
+from caesar_rest.slurm_environment import SlurmExecutionEnvironment
 
 def _prepared():
 	claim = binding.SubmissionClaim('alice', 'p1', 'run1', 'a' * 32)
@@ -70,7 +70,82 @@ def test_script_stages_before_execution_and_checks_worker():
 	assert " execute " in lines[4]
 	assert p['job']['name'] == 'pipeline1'
 
+def test_configured_batch_environment_precedes_worker_execution():
 
+	env= SlurmExecutionEnvironment(
+		module_init='/etc/profile.d/modules.sh',
+		modules='Python-3.12.9,singularity-4.3.1',
+		container_executable='/opt/tools/singularity/bin/singularity'
+	)
+
+	payload= json.loads(
+		submission.build_v2_slurm_payload(
+			_prepared()['assets'],
+			'pipeline1',
+			'/home/slurm',
+			python_executable='/opt/python/bin/python3',
+			batch_environment=env
+		)
+	)
+
+	script= payload['script']
+
+	assert script.startswith('#!/bin/bash\nset -e\n')
+
+	assert 'source /etc/profile.d/modules.sh' in script
+	assert 'module load Python-3.12.9' in script
+	assert 'module load singularity-4.3.1' in script
+
+	assert script.index(
+		'module load Python-3.12.9'
+	) < script.index(
+		'module load singularity-4.3.1'
+	)
+
+	assert script.index(
+		'module load singularity-4.3.1'
+	) < script.index(
+		'sha256sum'
+	)
+
+	assert '/opt/python/bin/python3' in script
+
+	assert payload['job']['environment'][
+		'CAESAR_CONTAINER_EXECUTABLE'
+	] == '/opt/tools/singularity/bin/singularity'
+
+
+def test_scheduler_propagates_batch_environment(events):
+
+	scheduler= Scheduler({
+		'job_id': 123,
+		'errors': []
+	})
+
+	scheduler.execution_environment= SlurmExecutionEnvironment(
+		module_init='/etc/profile.d/modules.sh',
+		modules='Python-3.12.9,singularity-4.3.1',
+		container_executable='/opt/bin/apptainer'
+	)
+
+	result= submission.submit_claimed_v2(
+		_prepared(),
+		scheduler,
+		'pipeline1',
+		python_executable='/opt/python/bin/python3'
+	)
+
+	assert result['status'] == 'SUBMITTED'
+	assert len(scheduler.calls) == 1
+
+	payload= scheduler.calls[0]
+
+	assert 'module load Python-3.12.9' in payload['script']
+
+	assert payload['job']['environment'][
+		'CAESAR_CONTAINER_EXECUTABLE'
+	] == '/opt/bin/apptainer'
+	
 def test_scheduler_accepts(events):
 	s = Scheduler({'job_id': 123, 'errors': []})
 	result = submission.submit_claimed_v2(_prepared(), s, 'pipeline1')

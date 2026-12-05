@@ -140,6 +140,29 @@ credentials independently of the REST application.
 The monitor and REST application do not share an in-memory
 JWT cache, even when both services use the same credentials.
 
+The standalone job monitor does not construct or execute
+scientific batch scripts.
+
+Consequently, the Slurm batch execution environment options
+configured for the REST application must not be passed to
+the job monitor:
+
+- `--slurm_module_init`
+- `--slurm_module_paths`
+- `--slurm_modules`
+- `--slurm_container_executable`
+- `--pipeline_python_executable`
+
+The monitor continues to use its own application-host Python
+environment.
+
+It does not require the Python interpreter, container runtime,
+or environment modules installed on the Slurm compute nodes.
+
+See
+[Slurm batch execution environment](slurm.md#slurm-batch-execution-environment)
+for scientific execution environment configuration.
+
 For HTTPS endpoints, configure trusted CA certificates for
 the service processes and retain TLS certificate verification.
 

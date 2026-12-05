@@ -132,6 +132,79 @@ Parser defaults are fallback paths, not evidence that an image is installed.
 
 See [Slurm deployment](../deployment/slurm.md) for cluster configuration details.
 
+### 3.1 Configuring the container runtime executable
+
+Scientific container image paths identify the SIF images
+containing the application software.
+
+The container runtime executable identifies the host-side
+program used to execute these images on the Slurm compute
+nodes.
+
+CAESAR-REST configures these independently.
+
+The default container runtime executable is:
+
+```bash
+--slurm_container_executable=singularity
+```
+
+For clusters providing a different Singularity-compatible
+runtime, configure its executable name or absolute
+cluster-side path.
+
+For example, to select Apptainer:
+
+```bash
+--slurm_container_executable=apptainer
+```
+
+For a version-specific Singularity installation:
+
+```bash
+--slurm_container_executable=/opt/tools/singularity-4.3.1/bin/singularity
+```
+
+The configured executable must support the container command
+interface and execution options used by CAESAR-REST.
+
+Selecting an alternative executable does not by itself
+establish compatibility with every scientific container
+or execution mode.
+
+When the container runtime is provided through an environment
+module, configure the corresponding module initialization
+and loading options:
+
+```bash
+--slurm_module_init=/etc/profile.d/modules.sh
+--slurm_modules=singularity-4.3.1
+--slurm_container_executable=/opt/tools/singularity-4.3.1/bin/singularity
+```
+
+For staged execution and Pipeline V2, include any required
+Python module in the same configured module list.
+
+The configured runtime applies consistently to standalone
+scientific application execution and scientific container
+execution through the Pipeline V2 worker.
+
+Container runtime selection does not modify container image
+paths, scientific application options, artifact bindings,
+or the scientific execution specification.
+
+In distributed deployments, both the runtime executable and
+the scientific container images must be accessible from the
+compute nodes.
+
+Container image paths are not automatically translated by
+the Slurm job, data, and model directory mapping options.
+
+For the complete module configuration, Python interpreter
+configuration, and batch environment verification procedures,
+see
+[Slurm batch execution environment](../deployment/slurm.md#slurm-batch-execution-environment).
+
 ## 4. Creating Singularity/Apptainer images
 
 Scientific application containers can be distributed as OCI images and converted into Singularity/Apptainer SIF files.

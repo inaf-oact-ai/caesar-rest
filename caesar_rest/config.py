@@ -70,6 +70,10 @@ class Config(object):
 	
 	SLURM_QUEUE= '' # 'normal'
 	SLURM_ACCOUNT= ''
+	SLURM_MODULE_INIT= ''
+	SLURM_MODULE_PATHS= ''
+	SLURM_MODULES= ''
+	SLURM_CONTAINER_EXECUTABLE= 'singularity'	
 	SLURM_USER= 'cirasa'
 	SLURM_HOST= 'lofar-gpu-01.oact.inaf.it'	# 'cirasa host'
 	SLURM_PORT= 6820
