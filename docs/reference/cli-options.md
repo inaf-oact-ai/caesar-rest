@@ -218,6 +218,89 @@ For persistent Pipeline V2 artifact paths, see
 See [Slurm deployment](../deployment/slurm.md) for
 the complete scheduler integration requirements.
 
+### 3.5 Batch execution environment options
+
+These options configure the scientific software environment
+used by submitted Slurm batch jobs.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--slurm_module_init` | Absolute cluster-side path to an environment module initialization script | Empty |
+| `--slurm_module_paths` | Colon-separated additional module search directories | Empty |
+| `--slurm_modules` | Comma-separated environment modules to load in the specified order | Empty |
+| `--slurm_container_executable` | Container runtime executable name or absolute cluster-side executable path | `singularity` |
+
+The options are supported by the REST application and apply
+to standalone scientific jobs, staged preparation jobs, and
+Scientific Pipeline V2 jobs.
+
+They are independent of the Slurm REST connection and
+authentication configuration.
+
+The following validation rules apply:
+
+- The module initialization script must be specified using
+  a normalized absolute path.
+- Additional module search directories must be normalized
+  absolute paths.
+- A module initialization script is required when additional
+  module search directories or modules are configured.
+- Module lists and search-path lists must not contain empty
+  entries.
+- Module names may include version separators such as `/`,
+  but cannot contain arbitrary shell commands or expressions.
+- The container executable must be a nonempty executable
+  name or a normalized absolute path.
+- Executable settings must not contain additional command-line
+  arguments.
+
+Module search directories are added before loading the
+configured modules.
+
+The configured module loading order is preserved.
+
+The application validates configuration syntax without checking
+whether the remote software installation exists on the
+CAESAR-REST host.
+
+Actual module initialization and software loading occur on
+the Slurm compute nodes.
+
+When no module initialization script is configured, no
+environment module initialization commands are added to the
+batch job.
+
+The default container executable remains `singularity`.
+
+For example, an external cluster using environment modules
+can be configured with:
+
+```bash
+--slurm_module_init=/etc/profile.d/modules.sh
+--slurm_module_paths=
+--slurm_modules=Python-3.12.9,singularity-4.3.1
+--slurm_container_executable=/opt/tools/singularity-4.3.1/bin/singularity
+--pipeline_python_executable=/opt/compilers/Python/Python-3.12.9/bin/python3
+```
+
+The Python executable option belongs to the staged execution
+configuration described in
+[Scientific Pipeline V2 configuration](#4-scientific-pipeline-v2-configuration).
+
+The configured container runtime is propagated to the
+standalone worker through the trusted batch environment.
+
+These options are administrator-controlled deployment
+settings and cannot be overridden through scientific
+REST API request payloads.
+
+The standalone job monitor does not support or require
+these batch execution environment options.
+
+See
+[Slurm batch execution environment](../deployment/slurm.md#slurm-batch-execution-environment)
+for the complete configuration and verification procedures.
+
 ## 4. Scientific Pipeline V2 configuration
 
 The web application includes options controlling staged execution, supported pipeline applications and artifact retention.
@@ -226,10 +309,28 @@ The web application includes options controlling staged execution, supported pip
 | --- | --- | --- |
 | `--pipeline_staged_execution_enabled` | Enable staged pipeline execution | Disabled |
 | `--pipeline_staged_applications` | Comma-separated applications permitted to use staged execution | `oxkat` |
-| `--pipeline_python_executable` | Python executable configured for the staged pipeline infrastructure | `/usr/bin/python3` |
+| `--pipeline_python_executable` | Absolute path to the cluster-side Python interpreter used for staged execution and the standalone Pipeline V2 worker | `/usr/bin/python3` |
 | `--pipeline_v2_applications` | JSON configuration of Pipeline V2 application support | `{}` |
 
 Staged pipeline execution is enabled only when explicitly configured.
+
+The configured pipeline Python interpreter is executed in the
+scientific batch environment rather than the CAESAR-REST
+application process.
+
+Its path must identify a Python installation available on
+the compute nodes and compatible with the standalone worker.
+
+For clusters providing Python through environment modules,
+configure the corresponding software module using
+`--slurm_module_init` and `--slurm_modules`.
+
+The cluster-side Python executable does not need to exist on
+the CAESAR-REST application host.
+
+See
+[Batch execution environment options](#35-batch-execution-environment-options)
+for the corresponding Slurm environment configuration.
 
 The configured application must support the corresponding staged-execution contract. Merely adding an application name to the allowed list does not establish compatibility.
 
@@ -418,6 +519,20 @@ the REST application.
 The monitor does not require Slurm job submission options,
 such as the target partition or accounting account.
 
+The monitor does not execute scientific jobs and therefore
+does not require or accept the batch execution environment
+options:
+
+- `--slurm_module_init`
+- `--slurm_module_paths`
+- `--slurm_modules`
+- `--slurm_container_executable`
+
+The cluster-side `--pipeline_python_executable` option is
+also not required by the standalone job monitor.
+
+These options belong to the submitting REST application.
+
 Kubernetes connection options and logging configuration
 are also supported.
 
@@ -505,6 +620,10 @@ For production deployments:
 - Configure managed dataset access rules for multi-user scientific workflows.
 - Run the standalone monitoring and retention services when required.
 - Validate that scientific container images exist and are accessible from execution nodes.
+- Verify that the configured container runtime executable is available in the compute-node batch environment.
+- For staged execution, verify that the configured Python interpreter is compatible with the standalone worker.
+- When environment modules are used, validate non-interactive module initialization and loading inside a real Slurm batch job.
+- Protect module initialization scripts and other trusted deployment configuration against unauthorized modification.
 - Protect credential files, certificates and private keys.
 
 This reference documents available configuration flags, not an end-to-end deployment procedure.

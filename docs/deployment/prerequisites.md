@@ -120,6 +120,41 @@ Artifact retention is required for multi-stage Pipeline V2 workflows because dow
 
 See [Pipeline artifact retention](artifact-retention.md) for the complete lifecycle and worker configuration, and [Slurm deployment](slurm.md) for scheduler configuration.
 
+### Configure the compute-node software environment
+
+For distributed Slurm deployments, the software environment
+required by scientific jobs must be available on the compute
+nodes independently of the CAESAR-REST application host.
+
+In particular, verify the availability of:
+
+- A compatible Singularity/Apptainer container runtime.
+- The configured scientific container images.
+- A compatible Python interpreter for staged scientific
+  execution and the standalone Pipeline V2 worker.
+- Any additional host-side software required by the scientific
+  execution mechanism, such as MPI.
+
+Institutional computing clusters may provide these components
+through environment module systems rather than their default
+system software installations.
+
+CAESAR-REST supports initialization of these module systems,
+additional module search directories, ordered module loading,
+and configurable container runtime and Python executable paths.
+
+The complete CAESAR-REST Python environment does not need
+to be installed on every compute node for the standalone
+Pipeline V2 worker.
+
+The configured scientific execution environment must be tested
+inside an actual Slurm batch job.
+
+See
+[Slurm batch execution environment](slurm.md#slurm-batch-execution-environment)
+for the corresponding deployment options and verification
+procedures.
+
 ### Optional external storage mounts
 
 External storage can be mounted before starting CAESAR-REST. For example, some deployments use Rclone to expose remote storage through a local filesystem mount.

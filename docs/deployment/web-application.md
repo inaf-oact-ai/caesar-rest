@@ -80,8 +80,15 @@ The Unix socket must match the Nginx `uwsgi_pass` directive in Section 4. Its pa
 ### Configure Slurm execution and authentication
 
 When using Slurm as the execution backend, configure the scheduler
-connection, authentication credentials, and cluster-visible storage
-paths in `launch_app.sh`.
+connection, authentication credentials, cluster-visible storage
+paths, and scientific batch execution environment in `launch_app.sh`.
+
+The batch execution environment determines which software modules,
+Python interpreter, and container runtime are used on the Slurm
+compute nodes.
+
+These settings are independent of the Python environment used
+to run the CAESAR-REST web application itself.
 
 Add the following options after the existing `PYARGS` assignments
 and before the command that starts uWSGI.
@@ -159,6 +166,152 @@ artifact-retention paths as described in
 
 See [Slurm deployment](slurm.md) for the complete scheduler
 configuration and shared storage requirements.
+
+#### Configure the Slurm batch execution environment
+
+Scientific jobs execute on Slurm compute nodes, which may provide
+a different software environment from the CAESAR-REST application
+host.
+
+Configure the batch execution environment according to the
+software installation of the target cluster.
+
+The execution environment configuration is independent of the
+Slurm REST authentication mechanism.
+
+##### Option A: Existing standalone Slurm installation
+
+For installations where the system Python and Singularity
+runtime are already available to batch jobs, use the default
+execution environment:
+
+```bash
+# - Slurm execution environment
+SLURM_MODULE_INIT=""
+SLURM_MODULE_PATHS=""
+SLURM_MODULES=""
+
+# - Slurm container runtime
+SLURM_CONTAINER_EXECUTABLE="singularity"
+
+# - Pipeline Python executable
+PIPELINE_PYTHON_EXECUTABLE="/usr/bin/python3"
+```
+
+The empty module settings disable environment module
+initialization.
+
+The configured Python interpreter must still be compatible
+with the staged execution infrastructure and standalone
+Pipeline V2 worker.
+
+##### Option B: Institutional cluster using environment modules
+
+Some computing clusters provide supported Python and container
+runtime installations through environment modules rather than
+their default system software.
+
+For example, a cluster providing Python 3.12.9 and Singularity
+CE 4.3.1 through Environment Modules can be configured as follows:
+
+```bash
+# - Slurm execution environment
+SLURM_MODULE_INIT="/etc/profile.d/modules.sh"
+SLURM_MODULE_PATHS=""
+SLURM_MODULES="Python-3.12.9,singularity-4.3.1"
+
+# - Slurm container runtime
+SLURM_CONTAINER_EXECUTABLE="/opt/tools/singularity-4.3.1/bin/singularity"
+
+# - Pipeline Python executable
+PIPELINE_PYTHON_EXECUTABLE="/opt/compilers/Python/Python-3.12.9/bin/python3"
+```
+
+Adapt the module initialization script, module names, software
+versions, and executable paths to the actual cluster environment.
+
+The module initialization script must be available on the Slurm
+compute nodes.
+
+If additional module search directories are required, configure
+them as a colon-separated list:
+
+```bash
+SLURM_MODULE_PATHS="/opt/site/modules:/opt/science/modules"
+```
+
+Leave this variable empty when the initialization script already
+provides access to the required software modules.
+
+##### Pass the execution environment options to CAESAR-REST
+
+For either deployment configuration, append the following options
+to the existing application arguments:
+
+```bash
+# - Slurm execution environment
+PYARGS="$PYARGS --slurm_module_init=$SLURM_MODULE_INIT"
+PYARGS="$PYARGS --slurm_module_paths=$SLURM_MODULE_PATHS"
+PYARGS="$PYARGS --slurm_modules=$SLURM_MODULES"
+PYARGS="$PYARGS --slurm_container_executable=$SLURM_CONTAINER_EXECUTABLE"
+
+# - Pipeline Python executable
+PYARGS="$PYARGS --pipeline_python_executable=$PIPELINE_PYTHON_EXECUTABLE"
+```
+
+If the pipeline Python executable option is already present in
+the launcher, update its existing configuration rather than
+adding a duplicate argument.
+
+The variable assignments above follow the launcher's existing
+`PYARGS` string convention and assume that configured values
+do not contain whitespace requiring additional argument quoting.
+
+The `--option=value` syntax permits empty string values to be
+passed for unused module configuration options.
+
+The module initialization and module loading commands are
+generated automatically by CAESAR-REST and executed inside
+submitted Slurm batch jobs.
+
+Do not load remote cluster software modules directly in
+`launch_app.sh` on the CAESAR-REST application host.
+
+The launcher must continue to activate the local Python
+environment required by CAESAR-REST and uWSGI.
+
+The cluster-side Python interpreter configured through
+`--pipeline_python_executable` is a separate setting.
+
+##### Validate the execution environment
+
+During application initialization, CAESAR-REST validates the
+configured module names, module initialization path, additional
+module search paths, and container executable syntax.
+
+Remote files are not required to exist on the application host.
+
+The availability of the software environment is verified when
+the submitted batch job executes on the compute node.
+
+Module initialization and module loading failures terminate
+the batch job before scientific execution begins.
+
+For Pipeline V2, the standalone worker inherits the initialized
+software environment and the trusted container executable
+configuration.
+
+Before deploying scientific workloads, test the configured
+environment in a non-interactive cluster shell and subsequently
+inside a real Slurm batch job.
+
+See [Slurm batch execution environment](slurm.md#slurm-batch-execution-environment)
+for configuration requirements, verification procedures, and
+troubleshooting.
+
+These execution environment options apply only to the submitting
+REST application. They must not be added to the standalone
+job-monitoring service arguments.
 
 #### Select the Slurm authentication credentials
 
@@ -524,9 +677,19 @@ Never disable TLS certificate verification as a production workaround. Install t
 10. When application authentication is enabled, confirm that users
     cannot access datasets or jobs owned by other users without
     authorization.
-11. Submit a small scientific test job and verify that the
-    configured execution backend receives the job.
-12. Confirm that the independent job monitor updates its execution
+11. For Slurm deployments, submit a minimal batch test job and
+    verify that the configured execution backend receives the job.
+12. When environment modules are configured, verify that the
+    submitted batch job initializes the module system and loads
+    the requested software modules successfully.
+13. Confirm that the configured container runtime and, for staged
+    execution, the configured Python interpreter are available
+    within the actual compute-node batch environment.
+14. Verify that the execution identity can access the required
+    scientific container images and shared storage directories.
+15. Submit a small scientific test job and verify that scientific
+    execution completes successfully.
+16. Confirm that the independent job monitor updates its execution
     state and that the expected output products are accessible
     through CAESAR-REST.
 
