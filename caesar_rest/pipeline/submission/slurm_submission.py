@@ -6,6 +6,10 @@ supplied paths or shell commands. No REST endpoint is added by this module.
 import json
 import re
 
+from caesar_rest.slurm_environment import (
+	SlurmExecutionEnvironment,
+	execution_environment
+)
 from caesar_rest.pipeline import manager
 from caesar_rest.pipeline.submission import job_binding as binding
 from caesar_rest.pipeline.submission import claimed_preparation as preparation
@@ -16,14 +20,16 @@ _JOB_NAME = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 
 
 def build_v2_slurm_payload(
-		assets,
-		job_name,
-		batch_workdir,
-		cpus_per_task=1,
-		tasks=1,
-		python_executable='/usr/bin/python3',
-		partition='',
-		account=''):
+	assets,
+	job_name,
+	batch_workdir,
+	cpus_per_task=1,
+	tasks=1,
+	python_executable='/usr/bin/python3',
+	partition='',
+	account='',
+	batch_environment=None,
+):
 	"""Return a single sequential prepare/execute Slurm REST payload.
 
 	Both steps run only after verifying the isolated worker checksum.
@@ -67,6 +73,19 @@ def build_v2_slurm_payload(
 			'Invalid Slurm scheduling configuration', 503
 		)
 
+	# - Validate deployment execution environment
+	if batch_environment is None:
+		batch_environment= SlurmExecutionEnvironment()
+
+	if not isinstance(
+		batch_environment,
+		SlurmExecutionEnvironment
+	):
+		raise manager.PipelineError(
+			'Invalid Slurm execution environment configuration',
+			503
+		)
+
 	# - Build standalone worker commands
 	try:
 		verify, prepare, execute = worker_slurm.worker_commands(
@@ -86,9 +105,7 @@ def build_v2_slurm_payload(
 	# - Build job properties
 	job = {
 		'name': job_name,
-		'environment': {
-			'PATH': '/bin:/usr/bin/:/usr/local/bin/'
-		},
+		'environment': batch_environment.job_environment(),
 		'current_working_directory': batch_workdir,
 		'cpus_per_task': cpus_per_task,
 		'tasks': tasks
@@ -104,7 +121,9 @@ def build_v2_slurm_payload(
 	# - Serialize Slurm REST payload
 	return json.dumps({
 		'script': (
-			'#!/bin/bash\nset -e\n'
+			batch_environment.preamble(
+				fail_fast=True
+			)
 			+ verify + '\n'
 			+ prepare + '\n'
 			+ execute + '\n'
@@ -163,9 +182,12 @@ def submit_claimed_v2(prepared, slurm_manager, job_name, cpus_per_task=1,
 			tasks=tasks,
 			python_executable=python_executable,
 			partition=slurm_manager.cluster_queue,
-			account=slurm_manager.cluster_account
-		)		
-		
+			account=slurm_manager.cluster_account,
+			batch_environment=execution_environment(
+				slurm_manager
+			)
+		)
+
 	except manager.PipelineError:
 		raise
 	except Exception as exc:

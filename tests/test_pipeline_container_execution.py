@@ -1,3 +1,4 @@
+import os
 import json
 import tempfile
 import unittest
@@ -85,6 +86,71 @@ class ContainerExecutionTests(unittest.TestCase):
 		with self.assertRaises(ContainerExecutionError):
 			execute(str(self.ws), str(self.spec))
 
+	def test_configured_container_executable(self):
+
+		self.write()
+		calls= []
+
+		def run(argv, check):
+			calls.append(argv)
+			return SimpleNamespace(returncode=0)
+
+		with patch.dict(
+			os.environ,
+			{
+				'CAESAR_CONTAINER_EXECUTABLE':
+					'/opt/bin/apptainer'
+			}
+		):
+			with patch(
+				'pipeline_runtime.executor.resolve_staged_inputs',
+				return_value=(
+					{
+						'sample.ms':
+							str(self.ws / 'input' / 'sample.ms')
+					},
+					{}
+				)
+			):
+				self.assertEqual(
+					execute(
+						str(self.ws),
+						str(self.spec),
+						runner=run
+					),
+					0
+				)
+
+		self.assertEqual(
+			calls[0][:2],
+			['/opt/bin/apptainer', 'run']
+		)
+
+
+	def test_invalid_runtime_rejected_before_execution(self):
+
+		self.write()
+
+		with patch.dict(
+			os.environ,
+			{
+				'CAESAR_CONTAINER_EXECUTABLE':
+					'singularity run'
+			}
+		):
+			with self.assertRaises(ContainerExecutionError):
+				execute(
+					str(self.ws),
+					str(self.spec)
+				)
+
+		self.assertFalse(
+			(self.ws / 'execution').exists()
+		)
+
+		self.assertFalse(
+			(self.ws / 'results').exists()
+		)
 
 if __name__ == '__main__':
 	unittest.main()

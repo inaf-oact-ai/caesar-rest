@@ -16,7 +16,7 @@ import sys
 from pipeline_runtime.paths import map_staged_inputs, map_host_path
 from pipeline_runtime.resolver import resolve_staged_inputs
 from pipeline_runtime.version import specification_version
-
+from pipeline_runtime.container_runtime import container_executable
 
 class ContainerExecutionError(ValueError):
 	pass
@@ -118,7 +118,16 @@ def _validated_spec(spec, workspace):
 
 
 def execute(workspace, spec_path, runner=subprocess.run):
-	"""Consume validated READY inputs and invoke fixed Singularity runscript."""
+	"""Consume validated READY inputs and invoke the configured container runtime."""
+
+	# - Resolve trusted deployment runtime configuration
+	try:
+		runtime_executable= container_executable()
+
+	except ValueError as e:
+		raise ContainerExecutionError(
+			'Invalid container runtime configuration'
+		) from e
 	
 	_absolute(workspace, 'workspace')
 	_absolute(spec_path, 'spec_path')
@@ -200,7 +209,7 @@ def execute(workspace, spec_path, runner=subprocess.run):
 	c_exec = map_host_path(str(exec_dir), workspace, binds)
 	c_out = map_host_path(str(out_dir), workspace, binds)
 	cmd = [
-		'singularity', 'run', '--containall', '--no-home',
+		runtime_executable, 'run', '--containall', '--no-home',
 		'--bind', workspace + ':' + container_ws + ':rw',
 		'--env', 'CHANGE_RUNUSER=0',
 		'--env', 'JOB_OPTIONS=' + options,

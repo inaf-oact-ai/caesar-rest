@@ -26,6 +26,11 @@ class WorkerBundleTests(unittest.TestCase):
 					archive.namelist()
 				)
 				
+				self.assertIn(
+					'pipeline_runtime/container_runtime.py',
+					archive.namelist()
+				)				
+				
 			source = root / 'source.txt'
 			source.write_text('sample')
 			ws = root / 'job'

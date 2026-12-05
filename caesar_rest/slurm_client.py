@@ -17,6 +17,7 @@ import pprint
 import errno
 import re
 import math
+import shlex
 
 # - Import additional modules
 import requests
@@ -28,6 +29,10 @@ import requests
 
 # - Import CAESAR-REST modules
 from caesar_rest import utils
+from caesar_rest.slurm_environment import (
+	SlurmExecutionEnvironment,
+	execution_environment
+)
 from caesar_rest.slurm_auth import (
 	SlurmAuthError,
 	SlurmAuthManager,
@@ -74,6 +79,7 @@ class SlurmJobManager(object):
 		# - Options to be set for job submission
 		self.cluster_queue= ''
 		self.cluster_account= ''
+		self.execution_environment= SlurmExecutionEnvironment()
 		self.cluster_batch_workdir= ''
 		self.cluster_jobdir= ''
 		self.cluster_datadir= ''
@@ -482,6 +488,14 @@ class SlurmJobManager(object):
 			logger.warn("Mandatory client option for job submission not set, see logs!", action="submitjob")
 			return None
 
+		# - Retrieve validated batch execution environment
+		try:
+			batch_environment= execution_environment(self)
+			
+		except ValueError as e:
+			logger.error('Invalid Slurm execution environment (err=%s)' % str(e), action='submitjob')
+			return None
+
 		# - Check job options
 		if job_args=="":
 			logger.warn("Empty job args given!", action="submitjob")
@@ -613,24 +627,31 @@ class SlurmJobManager(object):
 		# - Set run command
 		cmd= ""
 		if nproc>1:
-			cmd+= "".join("mpirun --report-bindings --np %d --map-by ppr:%d:node:pe=%d --bind-to core " % (nproc, nproc, nthreads))
-		cmd+= "singularity run "
+			cmd+= "".join(
+				"mpirun --report-bindings --np %d --map-by ppr:%d:node:pe=%d --bind-to core "
+				% (nproc, nproc, nthreads)
+			)
+
+		cmd+= shlex.quote(batch_environment.container_executable)
+		cmd+= " run "
 		cmd+= run_opts
 		cmd+= vol_opts
 		cmd+= env_vars
-		cmd+= image
-		
+		cmd+= image		
+				
 		#############################
 		###   CREATE JOB SCRIPT
 		#############################
 		# - Set job script
 		if preparation is None:
 			# - Standalone and existing pipeline jobs
-			script= "#!/bin/bash \n "
+			script= batch_environment.preamble(fail_fast=False)
+
 			if self.sleep_before_run:
-				script+= "".join("sleep %d \n " % self.sleeptime_before_run)
-			script+= "".join("%s" % cmd)
-		
+				script+= 'sleep %d\n' % self.sleeptime_before_run
+
+			script+= cmd + '\n'
+				
 		else:
 			# - Guarded staging preparation
 			from caesar_rest.pipeline.submission.slurm_preparation import preparation_command
@@ -710,11 +731,11 @@ class SlurmJobManager(object):
 					return None
 				
 			# - Build guarded Slurm script
-			script = '#!/bin/bash\nset -e\n'
+			script = batch_environment.preamble(fail_fast=True)
 
 			if self.sleep_before_run:
-				script += 'sleep %d\n' % self.sleeptime_before_run
-
+				script += 'sleep %d\n' % self.sleeptime_before_run			
+			
 			# - Phase 1: Verify worker and prepare private inputs.
 			if verify_cmd is not None:
 				script += verify_cmd + '\n'
@@ -781,16 +802,14 @@ class SlurmJobManager(object):
 		job_data_obj= {}
 
 		job_data_obj["script"]= script
-
+		
 		job_data_obj["job"]= {
 			"name": job_name,
-			"environment": {
-				"PATH": "/bin:/usr/bin/:/usr/local/bin/"
-			},
+			"environment": batch_environment.job_environment(),
 			"current_working_directory": self.cluster_batch_workdir,
 			"cpus_per_task": nthreads,
 			"tasks": nproc
-		}
+		}		
 
 		# - Set target Slurm partition, if configured
 		#   Check if bugged in slurm
