@@ -1,4 +1,4 @@
-"""Regression tests for OXKAT 1GC scientific QA artifact registration."""
+"""Regression tests for OXKAT stage-specific scientific QA artifact registration."""
 
 import json
 
@@ -29,37 +29,42 @@ def _results(tmp_path):
 	return results
 
 
-def test_scientific_qa_is_an_optional_1gc_artifact():
-	"""Expose the diagnostic report without making it a technical requirement."""
-	contract = _contract('1GC')
+@pytest.mark.parametrize('stage', ['1GC', 'FLAG'])
+def test_scientific_qa_is_an_optional_stage_artifact(stage):
+	"""Expose scientific QA without making it a technical requirement."""
+	contract = _contract(stage)
 	spec = contract['scientific_qa']
 
 	assert spec['path'] == 'scientific_qa.json'
 	assert spec['type'] == 'application/json'
 	assert spec['role'] == 'diagnostic'
+	assert spec['parser'] == 'json'
 	assert spec['required'] is False
 
 
-@pytest.mark.parametrize('stage', ['GET_INFO', 'FLAG', '2GC'])
+@pytest.mark.parametrize('stage', ['GET_INFO', '2GC'])
 def test_scientific_qa_contract_is_stage_scoped(stage):
-	"""Do not modify output requirements for unrelated processing stages."""
+	"""Do not modify output requirements for unsupported scientific stages."""
 	assert 'scientific_qa' not in _contract(stage)
 
 
-def test_scientific_qa_report_is_registered(tmp_path):
-	"""Discover one compact QA report through existing artifact discovery."""
+@pytest.mark.parametrize('stage', ['1GC', 'FLAG'])
+def test_scientific_qa_report_is_registered(tmp_path, stage):
+	"""Discover compact QA through the existing artifact discovery layer."""
 	results = _results(tmp_path)
 
 	report = {
 		'schema_version': '1.0',
 		'producer': {
 			'application': 'oxkat',
-			'stage': '1GC'
+			'stage': stage,
+			'diagnostic_name': 'scientific-qa',
+			'diagnostic_version': '1.1',
 		},
 		'status': 'COMPLETE',
 		'summary': {
-			'flagged_fraction': 0.25
-		}
+			'flagged_fraction': 0.25,
+		},
 	}
 
 	path = results / 'scientific_qa.json'
@@ -67,7 +72,7 @@ def test_scientific_qa_report_is_registered(tmp_path):
 
 	artifacts = discover_artifacts(
 		str(tmp_path),
-		_contract('1GC')
+		_contract(stage)
 	)
 
 	matches = [
@@ -85,22 +90,27 @@ def test_scientific_qa_report_is_registered(tmp_path):
 	assert artifact['size_bytes'] == path.stat().st_size
 
 
+@pytest.mark.parametrize('stage', ['1GC', 'FLAG'])
 @pytest.mark.parametrize('status', ['PARTIAL', 'UNAVAILABLE'])
-def test_incomplete_qa_report_remains_a_diagnostic_artifact(tmp_path, status):
+def test_incomplete_qa_report_remains_a_diagnostic_artifact(tmp_path, stage, status):
 	"""Diagnostic coverage does not change artifact registration semantics."""
 	results = _results(tmp_path)
 
 	(results / 'scientific_qa.json').write_text(
 		json.dumps({
 			'schema_version': '1.0',
-			'status': status
+			'producer': {
+				'application': 'oxkat',
+				'stage': stage,
+			},
+			'status': status,
 		}),
 		encoding='utf-8'
 	)
 
 	artifacts = discover_artifacts(
 		str(tmp_path),
-		_contract('1GC')
+		_contract(stage)
 	)
 
 	assert sum(
@@ -109,13 +119,14 @@ def test_incomplete_qa_report_remains_a_diagnostic_artifact(tmp_path, status):
 	) == 1
 
 
-def test_historical_1gc_without_scientific_qa_remains_supported(tmp_path):
-	"""Older OXKAT images and historical outputs remain compatible."""
+@pytest.mark.parametrize('stage', ['1GC', 'FLAG'])
+def test_historical_run_without_scientific_qa_remains_supported(tmp_path, stage):
+	"""Preserve compatibility with older OXKAT images and retained outputs."""
 	_results(tmp_path)
 
 	artifacts = discover_artifacts(
 		str(tmp_path),
-		_contract('1GC')
+		_contract(stage)
 	)
 
 	names = {artifact['name'] for artifact in artifacts}
@@ -125,8 +136,28 @@ def test_historical_1gc_without_scientific_qa_remains_supported(tmp_path):
 	assert 'scientific_qa' not in names
 
 
+@pytest.mark.parametrize('stage', ['GET_INFO', '2GC'])
+def test_unadvertised_scientific_qa_is_not_registered(tmp_path, stage):
+	"""Do not register stage-specific QA outside its advertised contract."""
+	results = _results(tmp_path)
+
+	(results / 'scientific_qa.json').write_text(
+		'{}', encoding='utf-8'
+	)
+
+	artifacts = discover_artifacts(
+		str(tmp_path),
+		_contract(stage)
+	)
+
+	assert not any(
+		artifact['name'] == 'scientific_qa'
+		for artifact in artifacts
+	)
+
+
 def test_qa_report_does_not_expand_diagnostic_directory_members(tmp_path):
-	"""Keep PNG previews inside their original retained directory artifact."""
+	"""Keep 1GC PNG previews inside their original retained directory artifact."""
 	results = _results(tmp_path)
 
 	(results / 'scientific_qa.json').write_text('{}', encoding='utf-8')
@@ -153,5 +184,144 @@ def test_qa_report_does_not_expand_diagnostic_directory_members(tmp_path):
 
 	assert not any(
 		artifact['relative_path'].startswith('results/GAINPLOTS/')
+		for artifact in artifacts
+	)
+
+
+def test_flag_scientific_qa_coexists_with_existing_imaging_contract():
+	"""Extend FLAG diagnostics without changing existing scientific products."""
+	contract = _contract('FLAG')
+
+	assert 'scientific_qa' in contract
+	assert 'image_qa' in contract
+	assert 'image_previews' in contract
+	assert 'flag_images' in contract
+	assert 'flagged_target_measurement_sets' in contract
+
+	assert contract['scientific_qa']['path'] == 'scientific_qa.json'
+	assert contract['image_qa']['path'] == 'previews/image_qa.json'
+
+	assert contract['image_previews']['glob'] == (
+		'previews/selected/preview_*.png'
+	)
+
+	assert contract['flag_images']['kind'] == 'directory'
+	assert contract['flagged_target_measurement_sets']['kind'] == 'directory'
+
+
+def test_flag_scientific_qa_and_imaging_artifacts_are_registered_together(tmp_path):
+	"""Discover FLAG quantitative QA and curated previews independently."""
+	results = _results(tmp_path)
+
+	# Minimal scientific image and target Measurement Set products.
+	images = results / 'IMAGES'
+	images.mkdir()
+	(images / 'scientific-MFS-image.fits').write_bytes(b'fits')
+
+	target_ms = results / 'measurement_set_target-A.ms'
+	target_ms.mkdir()
+	(target_ms / 'table.dat').write_bytes(b'synthetic-ms')
+
+	# Retain a detailed imaging catalog and its selected preview files.
+	previews = results / 'previews'
+
+	for name in ('all', 'selected', 'logs', 'catalog'):
+		(previews / name).mkdir(parents=True)
+
+	image_qa = previews / 'image_qa.json'
+
+	image_qa.write_text(
+		json.dumps({
+			'schema': 'caesar.oxkat-image-previews.v2',
+			'products': [],
+			'errors': [],
+		}),
+		encoding='utf-8'
+	)
+
+	for name in ('restored', 'residual', 'mask', 'rms'):
+		filename = 'preview_%s__overview.png' % name
+
+		(previews / 'all' / filename).write_bytes(b'png')
+		(previews / 'selected' / filename).write_bytes(b'png')
+
+	# An unselected diagnostic must not become an individual artifact.
+	(previews / 'all' / 'preview_unselected.png').write_bytes(b'png')
+
+	# Simulate a compacted scientific QA report with complete primary
+	# scientific measurements and retained imaging source provenance.
+	scientific_qa = results / 'scientific_qa.json'
+
+	scientific_qa.write_text(
+		json.dumps({
+			'schema_version': '1.0',
+			'producer': {
+				'application': 'oxkat',
+				'stage': 'FLAG',
+				'diagnostic_name': 'scientific-qa',
+				'diagnostic_version': '1.1',
+			},
+			'status': 'PARTIAL',
+			'coverage': {
+				'measurement_sets': 'COMPLETE',
+				'imaging': 'COMPLETE',
+			},
+			'diagnostic_errors': [],
+			'provenance': {
+				'image_qa': {
+					'source': 'image_qa.json',
+					'schema': 'caesar.oxkat-image-previews.v2',
+				},
+			},
+			'summary': {
+				'measurement_sets': [],
+				'imaging': {},
+			},
+			'report_compaction': {
+				'omitted_sections': ['measurement_sets'],
+			},
+		}),
+		encoding='utf-8'
+	)
+
+	artifacts = discover_artifacts(
+		str(tmp_path),
+		_contract('FLAG')
+	)
+
+	by_name = {}
+
+	for artifact in artifacts:
+		by_name.setdefault(artifact['name'], []).append(artifact)
+
+	# The compact scientific summary and detailed imaging catalog
+	# remain separate diagnostic artifacts.
+	assert len(by_name['scientific_qa']) == 1
+	assert len(by_name['image_qa']) == 1
+	assert len(by_name['image_previews']) == 4
+
+	assert by_name['scientific_qa'][0]['relative_path'] == (
+		'results/scientific_qa.json'
+	)
+
+	assert by_name['image_qa'][0]['relative_path'] == (
+		'results/previews/image_qa.json'
+	)
+
+	assert by_name['scientific_qa'][0]['role'] == 'diagnostic'
+	assert by_name['image_qa'][0]['role'] == 'diagnostic'
+
+	# The original scientific products retain their directory identities.
+	assert len(by_name['flag_images']) == 1
+	assert by_name['flag_images'][0]['kind'] == 'directory'
+
+	# Only selected diagnostic PNGs may be individually registered.
+	assert all(
+		artifact['relative_path'].startswith('results/previews/selected/')
+		for artifact in by_name['image_previews']
+	)
+
+	assert not any(
+		artifact['relative_path'].startswith('results/previews/all/')
 		for artifact in artifacts
 	)

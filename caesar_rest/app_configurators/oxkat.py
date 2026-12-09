@@ -293,21 +293,22 @@ class OxkatAppConfigurator(AppConfigurator):
 				"type": "application/json",
 				"role": "diagnostic",
 				"description": (
-					"Deterministic first-generation calibration scientific QA, "
-					"including measured visibility flagging fractions, "
-					"calibration solution validity, spectral coverage, "
-					"solver diagnostics, effective scientific configuration "
-					"and diagnostic plot inventory."
+					"Deterministic stage-specific scientific QA, including "
+					"independently measured visibility flagging fractions, "
+					"spectral coverage, effective scientific configuration "
+					"and applicable calibration or imaging diagnostics. "
+					"FLAG reports also include source-finding measurements "
+					"and imaging QA provenance."
 				),
 				"format": "",
 				"parser": "json",
-				"stages": ["1GC"],
+				"stages": ["1GC", "FLAG"],
 				"required": False,
 				"notes": (
 					"Diagnostic measurement coverage is explicitly reported. "
 					"The report does not determine scientific acceptance."
 				),
-			},			
+			},
 			"gain_plots": {
 				"path": "GAINPLOTS",
 				"glob": None,
