@@ -297,12 +297,14 @@ class OxkatAppConfigurator(AppConfigurator):
 					"independently measured visibility flagging fractions, "
 					"spectral coverage, effective scientific configuration "
 					"and applicable calibration or imaging diagnostics. "
-					"FLAG reports also include source-finding measurements "
-					"and imaging QA provenance."
+					"FLAG and 2GC reports also include source-finding "
+					"measurements and imaging QA provenance. "
+					"2GC reports include native calibration measurements, "
+					"solver statistics and comparative imaging diagnostics."
 				),
 				"format": "",
 				"parser": "json",
-				"stages": ["1GC", "FLAG"],
+				"stages": ["1GC", "FLAG", "2GC"],
 				"required": False,
 				"notes": (
 					"Diagnostic measurement coverage is explicitly reported. "
@@ -410,7 +412,11 @@ class OxkatAppConfigurator(AppConfigurator):
 				"kind": "directory",
 				"type": "application/octet-stream",
 				"role": "primary_result",
-				"description": "Second-generation CubiCal calibration solutions.",
+				"description": (
+					"Second-generation native CubiCal calibration solutions, "
+					"associated parameter skeletons and solver diagnostic "
+					"products, including suggested baseline-based corrections."
+				),
 				"stages": ["2GC"],
 				"required": False,
 			},

@@ -31,14 +31,38 @@ Declared output families include:
 | --- | --- |
 | General | `manifest` (`oxkat_manifest.json`), `log` |
 | GET_INFO | `project_info` (`project_info.json`) |
-| 1GC | `preparation_script`, `working_measurement_sets`, `measurement_set_flagversions`, `gain_tables`, `gain_plots`, `visibility_plots`, `oxkat_config_overrides` |
-| FLAG | `flag_execution_script`, `flag_images`, `flagged_target_measurement_sets` |
-| 2GC | `gc2_execution_script`, `gc2_images`, `gc2_target_measurement_sets`, `gc2_gain_tables` |
+| 1GC | `preparation_script`, `working_measurement_sets`, `measurement_set_flagversions`, `gain_tables`, `gain_plots`, `visibility_plots`, `oxkat_config_overrides`, `scientific_qa` |
+| FLAG | `flag_execution_script`, `flag_images`, `flagged_target_measurement_sets`, `scientific_qa` |
+| 2GC | `gc2_execution_script`, `gc2_images`, `gc2_target_measurement_sets`, `gc2_gain_tables`, `scientific_qa` |
 | Imaging QA and previews | `image_qa`, `image_previews`, `sourcefind_logs`, `sourcefind_catalog_native`, `sourcefind_catalog_tables`, `sourcefind_catalog_regions` |
 
 Scientific directories, especially Measurement Sets, are retained and accessed through pipeline artifact bindings. A lightweight diagnostic archive is not the same as the complete registered artifact inventory.
 
 Output products are conditional on the scientific execution options and the actual job run. Consult job output or run-specific artifacts rather than assuming all declared products exist.
+
+### Deterministic scientific QA
+
+The optional `scientific_qa` diagnostic artifact is available for
+1GC, FLAG and 2GC executions. It is published as
+`results/scientific_qa.json`.
+
+The report contains versioned application-generated scientific
+measurements, diagnostic coverage, effective configuration,
+limitations and applicable source provenance.
+
+Second-generation calibration reports additionally contain native
+CubiCal parameter measurements, solver statistics, visibility
+flagging measurements and comparative imaging diagnostics.
+
+The primary native CubiCal databases and associated diagnostic
+products remain members of the `gc2_gain_tables` directory artifact.
+
+Scientific QA coverage does not determine scientific acceptance.
+Reports with COMPLETE, PARTIAL or UNAVAILABLE measurement status
+retain the same diagnostic artifact role.
+
+Historical executions without a scientific QA report remain
+supported.
 
 ## Limitations
 
