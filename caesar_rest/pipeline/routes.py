@@ -595,7 +595,12 @@ def list_run_directory_members(pipeline_id, node_id, run_id, index):
 )
 @custom_require_login
 def download_run_directory_member(pipeline_id, node_id, run_id, index):
-	"""Download one integrity-verified member of an explicit retained directory."""
+	"""Download one integrity-verified member of an explicit retained directory.
+
+	The default evidence mode preserves the existing bounded in-memory
+	retrieval contract. Explicit download mode supports larger scientific
+	products using temporary disk-backed verified snapshots.
+	"""
 
 	def action(owner):
 		paths = request.args.getlist('path')
@@ -603,6 +608,29 @@ def download_run_directory_member(pipeline_id, node_id, run_id, index):
 		if len(paths) != 1:
 			raise manager.PipelineError(
 				'Exactly one directory member path is required', 400
+			)
+
+		# Reject ambiguous or unsupported retrieval modes.
+		modes = request.args.getlist('mode')
+
+		if len(modes) > 1:
+			raise manager.PipelineError('Ambiguous directory member download mode', 400)
+
+		mode = modes[0] if modes else 'evidence'
+
+		if mode not in ('evidence', 'download'):
+			raise manager.PipelineError('Invalid directory member download mode', 400)
+
+		large_download = mode == 'download'
+
+		# The download limit is controlled by trusted server configuration,
+		# never by a user-provided request parameter.
+		max_member_bytes = None
+
+		if large_download:
+			max_member_bytes = current_app.config.get(
+				'PIPELINE_ARTIFACT_LARGE_MEMBER_MAX_BYTES',
+				directory_members.MAX_LARGE_MEMBER_BYTES
 			)
 
 		# Flask has already decoded the query argument. Do not decode
@@ -616,6 +644,8 @@ def download_run_directory_member(pipeline_id, node_id, run_id, index):
 			index,
 			current_app.config.get('PIPELINE_ARTIFACT_RETENTION_ROOT') or '',
 			member_path=paths[0],
+			max_member_bytes=max_member_bytes,
+			large_download=large_download,
 			**_directory_member_verification_limits()
 		)
 
@@ -623,8 +653,6 @@ def download_run_directory_member(pipeline_id, node_id, run_id, index):
 			response = send_artifact_file(stream, filename, mime)
 
 			# Preserve integrity provenance in the binary response.
-			# The explicit request URL identifies the parent artifact
-			# and logical member path.
 			response.headers['X-Artifact-Manifest-SHA256'] = (
 				metadata['artifact']['manifest_sha256']
 			)
@@ -637,8 +665,17 @@ def download_run_directory_member(pipeline_id, node_id, run_id, index):
 				metadata['member']['size_bytes']
 			)
 
+			# File-like objects may not expose their size automatically
+			# through Flask's send_file implementation.
+			if large_download and response.status_code == 200:
+				response.content_length = metadata['member']['size_bytes']
+
 			response.headers['X-Content-Type-Options'] = 'nosniff'
 			response.headers['Cache-Control'] = 'private, no-store'
+
+			# Explicit cleanup in addition to the WSGI file wrapper's
+			# ownership of the stream. Closing twice is harmless.
+			response.call_on_close(stream.close)
 
 			return response
 
@@ -647,6 +684,7 @@ def download_run_directory_member(pipeline_id, node_id, run_id, index):
 			raise
 
 	return invoke(action)
+
 
 ##########################################################
 ###      PIPELINE ARTIFACT DOWNLOAD BY NAME / PATH

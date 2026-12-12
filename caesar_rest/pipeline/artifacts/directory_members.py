@@ -12,6 +12,7 @@ import json
 import mimetypes
 import os
 import stat
+import tempfile
 
 from caesar_rest.pipeline import manager
 from caesar_rest.pipeline.artifacts import access
@@ -28,6 +29,9 @@ DEFAULT_MEMBER_PAGE_SIZE = 100
 MAX_MEMBER_PAGE_SIZE = 250
 MAX_MEMBER_LIST_BYTES = 512 * 1024
 MAX_MEMBER_BYTES = 32 * 1024 * 1024
+# Independent upper bound for explicitly requested large scientific downloads.
+# The existing bounded in-memory evidence retrieval limit remains unchanged.
+MAX_LARGE_MEMBER_BYTES = 1024 * 1024 * 1024
 MAX_MEMBER_PATH_BYTES = 4096
 
 
@@ -330,14 +334,20 @@ def list_directory_members(
 	}
 
 
-def _read_verified_member(base, index, entry, max_member_bytes):
+def _read_verified_member(base, index, entry, max_member_bytes, *, disk_backed=False):
 	"""Read exactly one verified manifest member through safe descriptors.
 
-	The returned BytesIO snapshot contains exactly the bounded bytes whose
-	size and SHA-256 checksum were verified.
+	The returned seekable snapshot contains exactly the bytes whose size
+	and SHA-256 checksum were verified.
+
+	Small scientific evidence products use a bounded in-memory snapshot.
+	Explicit large scientific downloads use a temporary disk-backed snapshot
+	to avoid allocating memory proportional to the requested file size.
 
 	No descriptor-based file access is performed outside the trusted
-	retention tree. All opened filesystem descriptors are closed here.
+	retention tree. All opened source descriptors are closed here.
+
+	The caller owns and must close the returned snapshot.
 	"""
 	expected_size = entry['size_bytes']
 
@@ -353,19 +363,14 @@ def _read_verified_member(base, index, entry, max_member_bytes):
 
 	try:
 		directories.append(_open_directory(base))
-
-		directories.append(
-			os.open('%04d' % index, _dirflags(), dir_fd=directories[-1])
-		)
+		directories.append(os.open('%04d' % index, _dirflags(), dir_fd=directories[-1]))
 
 		for component in parts[:-1]:
-			directories.append(
-				os.open(
-					_component(component),
-					_dirflags(),
-					dir_fd=directories[-1]
-				)
-			)
+			directories.append(os.open(
+				_component(component),
+				_dirflags(),
+				dir_fd=directories[-1]
+			))
 
 		flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
@@ -383,9 +388,14 @@ def _read_verified_member(base, index, entry, max_member_bytes):
 		if info.st_size != expected_size:
 			raise manager.PipelineError('Directory member size mismatch', 409)
 
-		# Read a bounded snapshot rather than returning a mutable source
-		# file after performing a separate verification pass.
-		snapshot = io.BytesIO()
+		# Preserve the verified-snapshot contract in both retrieval modes.
+		# TemporaryFile provides an automatically cleaned-up private file
+		# without a persistent user-visible storage path.
+		try:
+			snapshot = tempfile.TemporaryFile(mode='w+b') if disk_backed else io.BytesIO()
+		except OSError as exc:
+			raise manager.PipelineError('Scientific download storage unavailable', 503) from exc
+
 		digest = hashlib.sha256()
 		count = 0
 
@@ -405,7 +415,17 @@ def _read_verified_member(base, index, entry, max_member_bytes):
 					raise manager.PipelineError('Directory member size mismatch', 409)
 
 				digest.update(block)
-				snapshot.write(block)
+
+				# Keep temporary storage failures separate from scientific
+				# source integrity failures.
+				try:
+					written = snapshot.write(block)
+
+					if written != len(block):
+						raise OSError('Incomplete scientific snapshot write')
+
+				except OSError as exc:
+					raise manager.PipelineError('Scientific download storage unavailable', 503) from exc
 
 			if count != expected_size or os.fstat(file_fd).st_size != expected_size:
 				raise manager.PipelineError('Directory member size mismatch', 409)
@@ -413,7 +433,12 @@ def _read_verified_member(base, index, entry, max_member_bytes):
 			if digest.hexdigest() != entry['sha256']:
 				raise manager.PipelineError('Directory member checksum mismatch', 409)
 
-			snapshot.seek(0)
+			# Ensure all snapshot bytes are available before delivery.
+			try:
+				snapshot.flush()
+				snapshot.seek(0)
+			except OSError as exc:
+				raise manager.PipelineError('Scientific download storage unavailable', 503) from exc
 
 			return snapshot
 
@@ -448,7 +473,8 @@ def open_directory_member(
 	retention_root,
 	*,
 	member_path,
-	max_member_bytes=MAX_MEMBER_BYTES,
+	max_member_bytes=None,
+	large_download=False,
 	**verification_limits
 ):
 	"""Return a verified member snapshot and its canonical provenance.
@@ -458,12 +484,26 @@ def open_directory_member(
 
 	Only exact file entries in the verified retained directory manifest
 	can be opened. Unregistered members and directory entries are rejected.
+
+	The default mode preserves bounded in-memory scientific evidence access.
+	Explicit large-download mode uses a disk-backed verified snapshot and
+	an independent server-controlled size limit.
 	"""
 	member_path = _validate_member_path(member_path)
 
+	# Large scientific delivery must be explicitly requested by a trusted
+	# caller. Preserve the existing default evidence retrieval semantics.
+	if type(large_download) is not bool:
+		raise manager.PipelineError('Invalid directory member download mode', 503)
+
+	mode_limit = MAX_LARGE_MEMBER_BYTES if large_download else MAX_MEMBER_BYTES
+
+	if max_member_bytes is None:
+		max_member_bytes = mode_limit
+
 	if (
 		type(max_member_bytes) is not int
-		or not 1 <= max_member_bytes <= MAX_MEMBER_BYTES
+		or not 1 <= max_member_bytes <= mode_limit
 	):
 		raise manager.PipelineError('Invalid directory member download limit', 503)
 
@@ -478,6 +518,7 @@ def open_directory_member(
 		**verification_limits
 	)
 
+	# Resolve exactly one logical member from the verified manifest.
 	matches = [
 		entry
 		for entry in entries
@@ -495,8 +536,8 @@ def open_directory_member(
 	if entry['kind'] != 'file':
 		raise manager.PipelineError('Requested directory member is not a file', 409)
 
-	# Build the public metadata before opening the member so that
-	# metadata construction cannot leak an already allocated stream.
+	# Construct public metadata before opening the member to avoid
+	# leaking an allocated stream if metadata construction fails.
 	member = _public_member(entry)
 
 	metadata = {
@@ -508,11 +549,13 @@ def open_directory_member(
 
 	filename = entry['path'].split('/')[-1]
 
+	# Both modes share the same source authorization and integrity checks.
 	stream = _read_verified_member(
 		base,
 		index,
 		entry,
-		max_member_bytes
+		max_member_bytes,
+		disk_backed=large_download
 	)
 
 	return stream, filename, member['type'], metadata

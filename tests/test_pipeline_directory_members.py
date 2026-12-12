@@ -799,3 +799,356 @@ def test_rest_owner_isolation(rest_client, monkeypatch):
 		response = rest_client.get(artifact_url() + suffix)
 
 		assert response.status_code == 404
+		
+def test_large_member_download_uses_disk_backed_snapshot(retained, monkeypatch):
+	"""Large-download mode must not allocate an in-memory member snapshot."""
+
+	def unexpected_memory_snapshot(*args, **kwargs):
+		"""Reject accidental use of the evidence snapshot implementation."""
+		pytest.fail('In-memory snapshot used for a large scientific download')
+
+	monkeypatch.setattr(
+		directory_members.io,
+		'BytesIO',
+		unexpected_memory_snapshot
+	)
+
+	stream, filename, mime, metadata = open_member(
+		retained,
+		large_download=True
+	)
+
+	with stream:
+		# A real file descriptor establishes that this snapshot is backed
+		# by temporary file storage rather than an in-memory buffer.
+		assert os.fstat(stream.fileno()).st_size == len(b'synthetic-image')
+		assert stream.read() == b'synthetic-image'
+
+	assert filename == 'plot.png'
+	assert mime == 'image/png'
+	assert metadata['manifest_verified'] is True
+	assert metadata['member_contents_verified'] is True
+
+
+def test_large_member_snapshot_remains_independent_of_source(retained):
+	"""Later retained-file changes must not change verified download bytes."""
+	stream, _, _, _ = open_member(retained, large_download=True)
+
+	with stream:
+		(retained['directory'] / 'plot.png').write_bytes(b'changed-image')
+
+		assert stream.read() == b'synthetic-image'
+
+
+def test_large_member_download_has_independent_size_budget(retained, monkeypatch):
+	"""Only explicit large-download mode may exceed the evidence budget."""
+	monkeypatch.setattr(directory_members, 'MAX_MEMBER_BYTES', 4)
+	monkeypatch.setattr(directory_members, 'MAX_LARGE_MEMBER_BYTES', 64)
+
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained)
+
+	assert exc.value.status == 413
+
+	stream, _, _, _ = open_member(retained, large_download=True)
+
+	with stream:
+		assert stream.read() == b'synthetic-image'
+
+
+def test_large_member_download_limit_is_enforced(retained):
+	"""Large downloads remain subject to a server-side size budget."""
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained, large_download=True, max_member_bytes=4)
+
+	assert exc.value.status == 413
+
+
+@pytest.mark.parametrize(
+	'overrides',
+	[
+		{'large_download': 'true'},
+		{'large_download': 1},
+		{'large_download': True, 'max_member_bytes': True},
+		{'large_download': True, 'max_member_bytes': 0},
+		{'large_download': True, 'max_member_bytes': -1},
+		{'large_download': True, 'max_member_bytes': 2 * 1024 * 1024 * 1024}
+	]
+)
+def test_invalid_large_member_download_configuration(retained, overrides):
+	"""Reject invalid retrieval modes and excessive server-side budgets."""
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained, **overrides)
+
+	assert exc.value.status == 503
+
+
+def test_large_member_download_rejects_checksum_mismatch(retained):
+	"""Disk-backed delivery must preserve exact member checksum validation."""
+	(retained['directory'] / 'plot.png').write_bytes(
+		b'x' * len(b'synthetic-image')
+	)
+
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained, large_download=True)
+
+	assert exc.value.status == 409
+	assert 'checksum mismatch' in str(exc.value)
+
+
+def test_large_member_download_closes_snapshot_on_failure(retained, monkeypatch):
+	"""Failed integrity verification must not leak temporary snapshots."""
+	original_factory = directory_members.tempfile.TemporaryFile
+	snapshots = []
+
+	def capture_snapshot(*args, **kwargs):
+		"""Capture temporary stream lifetime for cleanup verification."""
+		stream = original_factory(*args, **kwargs)
+		snapshots.append(stream)
+		return stream
+
+	monkeypatch.setattr(
+		directory_members.tempfile,
+		'TemporaryFile',
+		capture_snapshot
+	)
+
+	(retained['directory'] / 'plot.png').write_bytes(
+		b'x' * len(b'synthetic-image')
+	)
+
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained, large_download=True)
+
+	assert exc.value.status == 409
+	assert len(snapshots) == 1
+	assert snapshots[0].closed is True
+
+
+def test_large_member_download_storage_failure(retained, monkeypatch):
+	"""Temporary storage failures must be reported without leaking paths."""
+
+	def unavailable_storage(*args, **kwargs):
+		"""Simulate unavailable temporary download storage."""
+		raise OSError('/private/storage unavailable')
+
+	monkeypatch.setattr(
+		directory_members.tempfile,
+		'TemporaryFile',
+		unavailable_storage
+	)
+
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained, large_download=True)
+
+	assert exc.value.status == 503
+	assert '/private/storage' not in str(exc.value)
+
+
+def test_large_member_download_preserves_owner_isolation(retained):
+	"""Large scientific files must not bypass existing owner checks."""
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained, owner='bob', large_download=True)
+
+	assert exc.value.status == 404
+
+
+def test_large_member_download_rejects_unregistered_files(retained):
+	"""Large delivery must remain restricted to exact manifest members."""
+	(retained['directory'] / 'unregistered.fits').write_bytes(b'private-data')
+
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(
+			retained,
+			'unregistered.fits',
+			large_download=True
+		)
+
+	assert exc.value.status == 404
+
+
+def test_large_member_download_rejects_symlink(retained, tmp_path):
+	"""Disk-backed retrieval must not follow substituted symbolic links."""
+	external = tmp_path / 'outside.png'
+	external.write_bytes(b'synthetic-image')
+
+	member = retained['directory'] / 'plot.png'
+	member.unlink()
+	member.symlink_to(external)
+
+	with pytest.raises(manager.PipelineError) as exc:
+		open_member(retained, large_download=True)
+
+	assert exc.value.status == 409
+	assert str(external) not in str(exc.value)
+
+
+def test_rest_large_member_download(rest_client, retained):
+	"""Verify the explicit large-download HTTP contract."""
+	response = rest_client.get(
+		artifact_url() + '/member',
+		query_string={
+			'path': 'plot.png',
+			'mode': 'download'
+		}
+	)
+
+	try:
+		assert response.status_code == 200
+		assert response.data == b'synthetic-image'
+		assert response.content_length == len(b'synthetic-image')
+
+		assert response.headers['X-Artifact-Manifest-SHA256'] == (
+			retained['record']['manifest_sha256']
+		)
+
+		assert response.headers['X-Artifact-Member-SHA256'] == (
+			hashlib.sha256(b'synthetic-image').hexdigest()
+		)
+
+		assert response.headers['X-Artifact-Member-Size'] == (
+			str(len(b'synthetic-image'))
+		)
+
+		assert response.headers['Cache-Control'] == 'private, no-store'
+		assert response.headers['X-Content-Type-Options'] == 'nosniff'
+		assert 'attachment' in response.headers['Content-Disposition']
+
+	finally:
+		response.close()
+
+
+def test_rest_large_member_download_closes_snapshot(rest_client, monkeypatch):
+	"""Closing the HTTP response must release its temporary snapshot."""
+	original_factory = directory_members.tempfile.TemporaryFile
+	snapshots = []
+
+	def capture_snapshot(*args, **kwargs):
+		"""Capture the snapshot allocated by the download endpoint."""
+		stream = original_factory(*args, **kwargs)
+		snapshots.append(stream)
+		return stream
+
+	monkeypatch.setattr(
+		directory_members.tempfile,
+		'TemporaryFile',
+		capture_snapshot
+	)
+
+	response = rest_client.get(
+		artifact_url() + '/member',
+		query_string={
+			'path': 'plot.png',
+			'mode': 'download'
+		},
+		buffered=False
+	)
+
+	try:
+		assert response.status_code == 200
+		assert len(snapshots) == 1
+
+	finally:
+		response.close()
+
+	assert snapshots[0].closed is True
+
+
+def test_rest_large_member_download_uses_server_budget(rest_client):
+	"""Clients cannot override the configured large-download budget."""
+	rest_client.application.config[
+		'PIPELINE_ARTIFACT_LARGE_MEMBER_MAX_BYTES'
+	] = 4
+
+	response = rest_client.get(
+		artifact_url() + '/member',
+		query_string={
+			'path': 'plot.png',
+			'mode': 'download',
+			'max_member_bytes': 1000000
+		}
+	)
+
+	assert response.status_code == 413
+
+
+@pytest.mark.parametrize(
+	'query',
+	[
+		'path=plot.png&mode=unknown',
+		'path=plot.png&mode=',
+		'path=plot.png&mode=evidence&mode=download',
+		'path=plot.png&mode=download&mode=download'
+	]
+)
+def test_rest_invalid_member_download_mode(rest_client, query):
+	"""Reject unsupported and ambiguous HTTP retrieval modes."""
+	response = rest_client.get(
+		artifact_url() + '/member?' + query
+	)
+
+	assert response.status_code == 400
+	
+def test_disk_backed_member_above_original_evidence_limit(tmp_path):
+	"""Verify a real binary snapshot larger than the original 32 MiB limit."""
+	base = tmp_path / 'retained'
+	directory = base / '0000'
+	directory.mkdir(parents=True)
+
+	member = directory / 'large.fits'
+	block = b'x' * (1024 * 1024)
+	digest = hashlib.sha256()
+
+	# Generate a 33 MiB member without constructing the entire file
+	# contents in memory.
+	with member.open('wb') as output:
+		for _ in range(33):
+			output.write(block)
+			digest.update(block)
+
+	entry = {
+		'path': 'large.fits',
+		'kind': 'file',
+		'size_bytes': 33 * 1024 * 1024,
+		'sha256': digest.hexdigest()
+	}
+
+	# The original bounded evidence mode must reject this file.
+	with pytest.raises(manager.PipelineError) as exc:
+		directory_members._read_verified_member(
+			str(base),
+			0,
+			entry,
+			directory_members.MAX_MEMBER_BYTES
+		)
+
+	assert exc.value.status == 413
+
+	# Explicit large-download mode must return an exact verified snapshot.
+	stream = directory_members._read_verified_member(
+		str(base),
+		0,
+		entry,
+		directory_members.MAX_LARGE_MEMBER_BYTES,
+		disk_backed=True
+	)
+
+	retrieved_digest = hashlib.sha256()
+	retrieved_bytes = 0
+
+	with stream:
+		assert os.fstat(stream.fileno()).st_size == entry['size_bytes']
+
+		while True:
+			chunk = stream.read(1024 * 1024)
+
+			if not chunk:
+				break
+
+			retrieved_bytes += len(chunk)
+			retrieved_digest.update(chunk)
+
+	assert retrieved_bytes == entry['size_bytes']
+	assert retrieved_digest.hexdigest() == entry['sha256']
+	
+		
