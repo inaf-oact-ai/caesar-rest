@@ -210,15 +210,17 @@ scientific output products, diagnostics, reports, and other
 application-specific files.
 
 Once the scientific run is completed and artifact retention is
-ready, authorized clients can inspect individual directory members
-through the Scientific Pipeline V2 REST API.
+ready, authorized clients can inspect and download individual
+directory members through the Scientific Pipeline V2 REST API.
 
 The available operations are:
 
 | Operation | Endpoint suffix |
 | --- | --- |
 | List verified manifest entries | `/artifacts/{index}/members` |
-| Download an individual verified file | `/artifacts/{index}/member?path={member_path}` |
+| Download bounded scientific evidence | `/artifacts/{index}/member?path={member_path}` |
+| Download bounded scientific evidence explicitly | `/artifacts/{index}/member?path={member_path}&mode=evidence` |
+| Download a larger scientific product | `/artifacts/{index}/member?path={member_path}&mode=download` |
 
 These suffixes are relative to the explicit pipeline, node, and
 run artifact endpoint.
@@ -227,7 +229,7 @@ The registered directory artifact remains the unit of retention
 and downstream scientific binding.
 
 Directory members are not registered or retained separately when
-they are inspected through the REST API.
+they are inspected or downloaded through the REST API.
 
 The directory-member listing operation verifies the retained
 manifest and associated metadata without hashing every
@@ -235,17 +237,54 @@ scientific file contained in the directory.
 
 An individual member download additionally verifies the
 requested file's size and SHA-256 checksum before returning
-a bounded binary snapshot.
-
-Member downloads are currently limited to 32 MiB per file.
+a verified binary snapshot.
 
 Preferred-run selection is not required. Authorized clients
-may inspect retained directory artifacts belonging to different
-completed candidate runs before comparing scientific results.
+may inspect and download retained directory members belonging
+to different completed candidate runs before comparing their
+scientific results.
 
 Directory-member retrieval does not trigger artifact promotion,
 repair missing retained data, alter retention state, or modify
 scientific run selection.
+
+#### Scientific evidence and large-product retrieval modes
+
+The directory-member download endpoint provides two modes with
+independent per-member retrieval limits.
+
+| Property | Evidence mode | Large-download mode |
+| --- | --- | --- |
+| Query parameter | `mode=evidence` or omitted | `mode=download` |
+| Intended use | Scientific diagnostics and bounded evaluator evidence | Explicit scientific product delivery |
+| Default maximum member size | 32 MiB | 1 GiB |
+| Verified snapshot storage | Memory | Temporary disk-backed file |
+| Owner-scoped authorization | Required | Required |
+| Verified retained manifest | Required | Required |
+| Member size and SHA-256 verification | Required | Required |
+| Preferred-run selection | Not required | Not required |
+
+The evidence mode preserves the existing retrieval behavior and
+remains the default for backward compatibility.
+
+Large-download mode supports larger individual scientific files,
+including FITS images, without allocating an application memory
+buffer proportional to the full file size.
+
+The requested file is read in chunks of up to 1 MiB while
+computing its SHA-256 digest and writing the verified snapshot
+to a private temporary file.
+
+The complete snapshot is verified before it is returned to the
+client. The returned bytes therefore correspond to the verified
+snapshot rather than an independently mutable retained file.
+
+Large-download snapshots are created only in response to an
+authenticated retrieval request.
+
+This mechanism does not create another permanent retained copy
+of the scientific product and does not change the background
+artifact retention lifecycle.
 
 #### Deployment requirements
 
@@ -272,24 +311,109 @@ service is required.
 Directory-member retrieval is performed by the REST application,
 independently of the background artifact retention worker.
 
-Because member downloads use bounded in-memory snapshots,
-administrators should consider concurrent retrieval requests
-when configuring application worker counts and memory resources.
+The large-download member size limit is controlled by the
+following trusted application configuration setting:
 
-For troubleshooting, distinguish between:
+| Application configuration key | Default | Valid range |
+| --- | --- | --- |
+| `PIPELINE_ARTIFACT_LARGE_MEMBER_MAX_BYTES` | 1073741824 bytes | 1 to 1073741824 bytes |
+
+The configuration setting may reduce the default 1 GiB limit.
+It cannot increase the implementation's absolute upper bound.
+
+This setting is currently read from the Flask application
+configuration. It is not exposed as an independent deployment
+CLI option or automatically mapped from an environment variable
+by this feature.
+
+Clients cannot override the configured limit through HTTP
+query parameters.
+
+#### Temporary storage and resource management
+
+Evidence-mode downloads use bounded in-memory snapshots.
+Administrators should consider concurrent evidence retrieval
+requests when configuring application worker counts and
+memory resources.
+
+Large-download mode uses Python temporary files. The temporary
+storage location follows the application process's temporary
+directory configuration and operating-system environment.
+
+Administrators must ensure that:
+
+- The REST application can create private temporary files.
+- Temporary storage has adequate available capacity.
+- The configured temporary storage does not unintentionally
+  rely on a memory-backed filesystem when large downloads
+  are expected.
+- REST application workers and reverse proxies allow sufficient
+  request duration for snapshot creation, verification and
+  subsequent file transfer.
+- Concurrent large-download requests do not exhaust temporary
+  storage, filesystem bandwidth or available application workers.
+
+The temporary storage requirement for an active large download
+is approximately the size of the requested member.
+
+For example, one 400 MiB FITS image requires approximately
+400 MiB of temporary snapshot storage during preparation
+and delivery.
+
+Multiple concurrent requests may require separate snapshots,
+including when clients request the same retained member.
+
+Large-download snapshots are closed when the response stream
+is closed. Failed snapshot creation or integrity verification
+also closes allocated snapshot resources.
+
+The implementation does not currently provide a separate
+aggregate concurrent-download storage quota, download
+admission-control mechanism or shared snapshot cache.
+
+The complete snapshot must be created and verified before
+delivery begins. Consequently, the time to first byte
+includes source reading, temporary file writing and
+SHA-256 computation.
+
+HTTP Range support and resumable large-download behavior
+are not guaranteed by the current implementation.
+
+Large-product delivery should therefore be considered a
+bounded, on-demand scientific download service rather than
+a general-purpose high-throughput scientific data transfer
+system.
+
+#### Troubleshooting
+
+Distinguish between:
 
 - A retained directory whose manifest cannot be verified.
 - A requested member that is absent from the verified manifest.
 - A registered member whose physical file is missing.
 - A member whose actual size or checksum no longer matches the
   registered manifest metadata.
-- A member exceeding the supported download limit.
+- A member exceeding the applicable evidence-mode or
+  large-download size limit.
+- An unsupported or ambiguous retrieval mode.
+- An invalid server-side large-download configuration.
+- Temporary snapshot storage being unavailable or exhausted.
+
+A member exceeding the applicable retrieval limit produces
+`413 Content Too Large`.
+
+Invalid retrieval mode parameters produce `400 Bad Request`.
+
+Invalid server-side download configuration or unavailable
+temporary snapshot storage may produce
+`503 Service Unavailable`.
 
 These failures do not necessarily indicate that the original
 scientific execution failed.
 
-Investigate the retained artifact and storage state before
-performing administrative reconciliation or recovery.
+Investigate the retained artifact, service configuration and
+temporary storage state before performing administrative
+reconciliation or recovery.
 
 For endpoint definitions, pagination, retrieval limits, error
 responses, and client examples, see

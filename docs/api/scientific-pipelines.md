@@ -204,7 +204,7 @@ All paths in the following tables are relative to `/caesar/api/v1.0`.
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts` | List registered artifacts of an explicit run |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}` | Download a regular-file artifact by numeric index |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/members` | List members of a retained directory artifact using its verified manifest |
-| `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}` | Download an individual integrity-verified file from a retained directory artifact |
+| `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}[&mode={mode}]` | Download an individual integrity-verified file from a retained directory artifact using bounded evidence retrieval or disk-backed scientific product delivery |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/by-name/{artifact_name}` | Download a uniquely named file from an explicit run |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/selected/artifacts/by-name/{artifact_name}` | Download a uniquely named file from the selected run |
 | `GET` | `/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/by-path?relative_path={path}` | Download a file from an explicit run using its registered relative path |
@@ -1130,11 +1130,28 @@ downloaded.
 **Endpoint:**
 
 ```http
-GET /caesar/api/v1.0/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}
+GET /caesar/api/v1.0/pipelines/{pipeline_id}/nodes/{node_id}/runs/{run_id}/artifacts/{index}/member?path={member_path}[&mode={mode}]
 ```
 
 Downloads one individual regular file from the specified
 retained directory artifact.
+
+The endpoint supports two retrieval modes:
+
+| Mode | Purpose | Snapshot storage | Maximum member size |
+| --- | --- | --- | --- |
+| `evidence` | Bounded scientific evidence and diagnostic retrieval | In memory | 32 MiB |
+| `download` | Explicit delivery of larger scientific products | Temporary disk-backed file | 1 GiB by default |
+
+The default mode is `evidence`, preserving compatibility with
+existing scientific evidence clients.
+
+##### Query parameters
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `path` | Yes | Exact logical file path returned by the verified directory-member listing |
+| `mode` | No | `evidence` or `download`; defaults to `evidence` |
 
 The mandatory `path` query parameter must identify exactly one
 file entry in the verified directory manifest.
@@ -1155,8 +1172,21 @@ Directory entries cannot be downloaded through this endpoint.
 
 The UTF-8 encoded member path must not exceed 4096 bytes.
 
-The current maximum downloadable member size is 32 MiB
-(33,554,432 bytes).
+Repeated `path` or `mode` parameters and unsupported retrieval
+modes are rejected with `400 Bad Request`.
+
+##### Bounded scientific evidence retrieval
+
+The default evidence retrieval mode is intended for small
+scientific products, diagnostic images, calibration reports,
+and other bounded evidence consumed by scientific clients.
+
+The maximum member size is 32 MiB (33,554,432 bytes).
+
+The verified member contents are returned using an in-memory
+binary snapshot.
+
+Existing requests without a `mode` parameter remain valid.
 
 **Example request:**
 
@@ -1164,20 +1194,80 @@ The current maximum downloadable member size is 32 MiB
 GET /caesar/api/v1.0/pipelines/PIPELINE_ID/nodes/NODE_ID/runs/RUN_ID/artifacts/3/member?path=reports%2Fsummary.txt
 ```
 
-The server:
+An equivalent explicit request is:
+
+```http
+GET /caesar/api/v1.0/pipelines/PIPELINE_ID/nodes/NODE_ID/runs/RUN_ID/artifacts/3/member?path=reports%2Fsummary.txt&mode=evidence
+```
+
+##### Large scientific product delivery
+
+Clients may explicitly request `mode=download` for larger
+scientific products, including FITS images, spectra,
+simulation outputs, and other binary files.
+
+Large scientific downloads use temporary disk-backed snapshots
+rather than allocating an in-memory buffer proportional to
+the requested file size.
+
+The default maximum member size is 1 GiB
+(1,073,741,824 bytes).
+
+The server-side application configuration key
+`PIPELINE_ARTIFACT_LARGE_MEMBER_MAX_BYTES` may reduce this
+limit. Its value must be a positive integer no greater than
+the implementation's 1 GiB upper bound.
+
+Clients cannot increase the server-side limit through HTTP
+query parameters.
+
+**Example request:**
+
+```http
+GET /caesar/api/v1.0/pipelines/PIPELINE_ID/nodes/NODE_ID/runs/RUN_ID/artifacts/2/member?path=images%2Fscience-image.fits&mode=download
+```
+
+The example path is illustrative. Clients must discover the
+actual artifact index and member path from the registered
+artifact inventory and directory-member listing.
+
+Large scientific downloads remain subject to the same
+authentication, owner isolation, retention readiness,
+manifest verification, path validation, and content integrity
+requirements as evidence retrieval.
+
+##### Verification and delivery semantics
+
+In both retrieval modes, the server:
 
 1. Resolves the explicit owner-scoped run and registered artifact.
 2. Verifies the run readiness and directory retention metadata.
 3. Verifies the retained directory manifest.
 4. Resolves the exact requested file entry in the manifest.
-5. Opens the file safely within the trusted retention directory.
-6. Verifies its registered size and SHA-256 checksum.
-7. Returns a bounded binary snapshot containing the verified bytes.
+5. Checks the requested member against the applicable download limit.
+6. Opens the file safely within the trusted retention directory.
+7. Reads the member in bounded chunks while computing its SHA-256 digest.
+8. Verifies the actual size and checksum against the manifest.
+9. Returns a verified binary snapshot containing the exact bytes
+   that passed integrity verification.
+
+The evidence mode stores the verified snapshot in memory.
+
+The large-download mode stores the verified snapshot in a private
+temporary file that is released when the response stream is closed.
 
 The response does not stream an independently mutable source file
 after a separate integrity verification pass.
 
-**Successful response (`200 OK`):**
+Neither mode modifies the retained scientific product, registers
+additional artifacts, creates a new persistent retained copy,
+or changes scientific run selection.
+
+Large-download preparation is performed only when an authenticated
+client requests a member. It does not introduce an additional
+retention step or modify the scientific execution lifecycle.
+
+##### Successful response (`200 OK`)
 
 The response body contains the binary contents of the requested
 file rather than a JSON response.
@@ -1185,7 +1275,10 @@ file rather than a JSON response.
 The file is returned as an attachment using its original
 basename and inferred media type.
 
-The response includes the following integrity headers:
+A successful full response in large-download mode includes
+`Content-Length` corresponding to the verified member size.
+
+Both modes include the following integrity headers:
 
 | Header | Description |
 | --- | --- |
@@ -1210,6 +1303,31 @@ the expected scientific file format.
 Clients should independently verify the downloaded byte count
 and SHA-256 checksum against the previously retrieved manifest
 metadata before processing the file.
+
+##### Operational considerations
+
+The large-download implementation bounds application-level
+member buffering by using chunked reads and temporary disk storage.
+
+The complete snapshot is prepared and verified before the binary
+response is returned. Consequently, the time to first byte includes
+source reading, checksum computation, and temporary snapshot creation.
+
+Large downloads require temporary storage capacity proportional
+to the requested member size.
+
+Concurrent download requests may increase aggregate temporary
+storage usage, filesystem I/O, and REST application worker occupancy.
+
+The implementation does not currently provide an independent
+aggregate concurrent-download storage quota or admission-control
+mechanism.
+
+HTTP Range support and resumable large-download behavior are not
+guaranteed by the current contract.
+
+For deployment and resource configuration considerations, see
+[Pipeline artifact retention](../deployment/artifact-retention.md).
 
 #### Example: inspect and download scientific evidence
 
@@ -1300,13 +1418,13 @@ access cannot be completed:
 
 | HTTP status | Typical cause |
 | --- | --- |
-| `400 Bad Request` | Invalid member path, missing or repeated `path` parameter, invalid pagination arguments, or offset exceeding the manifest size |
+| `400 Bad Request` | Invalid member path, missing or repeated `path` parameter, unsupported or repeated `mode` parameter, invalid pagination arguments, or offset exceeding the manifest size |
 | `401 Unauthorized` / `403 Forbidden` | Authentication or authorization failure, depending on deployment |
 | `404 Not Found` | Owner-visible run or artifact not found, or requested member absent from the verified manifest |
 | `409 Conflict` | Run artifacts not ready, requested artifact not a directory, requested member not a regular file, retention metadata mismatch, manifest verification failure, unsafe filesystem access, or member size/checksum mismatch |
 | `410 Gone` | A member registered in the verified manifest is no longer available |
-| `413 Content Too Large` | Member exceeds the download limit or its metadata exceeds the listing budget |
-| `503 Service Unavailable` | Retention configuration or service availability problem |
+| `413 Content Too Large` | Member exceeds the applicable evidence or large-download size limit, or its metadata exceeds the listing budget |
+| `503 Service Unavailable` | Invalid server-side download configuration, temporary download storage unavailable, retention configuration problem, or service availability problem |
 
 A member absent from the verified manifest is not equivalent to
 a registered member whose physical file is missing.
@@ -1326,21 +1444,41 @@ The current implementation applies the following limits:
 | Default manifest page size | 100 entries |
 | Maximum manifest page size | 250 entries |
 | Serialized member-metadata budget per page | 512 KiB |
-| Maximum downloadable member size | 32 MiB |
+| Maximum evidence-mode member size | 32 MiB |
+| Default large-download member size limit | 1 GiB |
+| Absolute large-download member size limit | 1 GiB |
 | Maximum member path length | 4096 UTF-8 bytes |
+| Member payload read chunk size | Up to 1 MiB |
 
 The retained directory manifest must also satisfy the existing
 artifact-retention and directory-verification limits.
 
-The member-access limits above are currently defined in the
-implementation rather than exposed as independent CLI options.
+The large-download limit may be reduced through the trusted
+application configuration key
+`PIPELINE_ARTIFACT_LARGE_MEMBER_MAX_BYTES`.
 
-They are intended to keep scientific evidence retrieval bounded
-and prevent unbounded memory consumption during individual
-member downloads.
+The configured value must be a positive integer no greater than
+1,073,741,824 bytes.
+
+The large-download configuration key is currently an application-level
+configuration setting rather than an independent deployment CLI option.
+
+The remaining member-access limits are defined in the implementation.
+
+Evidence-mode retrieval uses bounded in-memory snapshots.
+Large-download mode uses temporary disk-backed snapshots to avoid
+application memory allocation proportional to the complete file size.
+
+Both modes verify the requested member before returning its contents.
+Neither mode requires verification of every member in the parent
+directory.
 
 Clients should apply their own independent retrieval budgets
 when inspecting multiple runs or directory artifacts.
+
+In particular, scientific evaluators should continue to use
+evidence-mode retrieval and should not use large-download mode
+to bypass their scientific evidence preparation budgets.
 
 #### Relationship to scientific artifact management
 
@@ -1356,9 +1494,24 @@ It does not:
 - Establish scientific quality or suitability.
 - Authorize downstream scientific execution.
 
-The directory-member endpoints are intended primarily for
-lightweight evidence retrieval, scientific diagnostics, and
-inspection of retained results.
+The directory-member endpoints support two complementary
+scientific workflows:
+
+- Lightweight scientific evidence retrieval and diagnostic
+  inspection through bounded evidence mode.
+- Explicit user-facing delivery of larger scientific products
+  through disk-backed large-download mode.
+
+Both workflows operate on the same registered retained directory
+and verified member identities.
+
+Large scientific product delivery does not require preferred-run
+selection or scientific approval. Authorized users may retrieve
+products from completed retained candidate runs before deciding
+whether to accept their scientific results.
+
+Successful retrieval establishes the availability and integrity
+of the requested member, not the scientific quality of its contents.
 
 They are not a general filesystem browsing service and do not
 provide complete directory archive downloads.

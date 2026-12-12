@@ -151,8 +151,27 @@ returned by the verified manifest listing.
 MAASAI should URL-encode this value as a query parameter without
 normalizing or otherwise changing the logical member identity.
 
-Only retained regular-file members are downloadable. The current
-server-side maximum member download size is 32 MiB.
+Only retained regular-file members are downloadable.
+
+Scientific evidence retrieval uses the default `evidence` mode,
+which provides bounded in-memory member snapshots with a
+server-side maximum member size of 32 MiB.
+
+MAASAI may explicitly specify `mode=evidence`, although omitting
+the mode parameter preserves the same retrieval behavior.
+
+The directory-member endpoint also supports an explicit
+`mode=download` retrieval mode for larger scientific products.
+
+Large-download mode uses a temporary disk-backed verified
+snapshot with a default and absolute maximum member size
+of 1 GiB, subject to a potentially lower server-side limit.
+
+Scientific evidence preparation must continue to apply its
+own independent retrieval, context and image budgets.
+
+Large-download mode must not be used to bypass scientific
+evidence preparation limits.
 
 The complete request, response, pagination, verification, and
 error contracts are documented in the
@@ -351,6 +370,83 @@ MAASAI integration should additionally verify that:
   are not accepted as scientific evidence.
 - Directory-member inspection does not modify run selection,
   artifact registration, or retention state.
+  
+#### Large scientific product delivery
+
+CAESAR-REST supports explicit retrieval of larger individual
+scientific products from verified retained directory manifests.
+
+The corresponding endpoint is:
+
+```http
+GET /pipelines/{pid}/nodes/{nid}/runs/{rid}/artifacts/{index}/member?path={path}&mode=download
+```
+
+The exact parent artifact index and member path must be
+discovered through the registered artifact inventory and
+retained directory-member listing.
+
+The large-download endpoint uses the same explicit run
+identity, owner-scoped authorization, retention readiness,
+manifest verification and member integrity checks as
+bounded scientific evidence retrieval.
+
+Large-download mode is intended for scientific product
+delivery rather than evaluator context preparation.
+
+MAASAI integrations should maintain a separation between:
+
+- Scientific evidence retrieval and bounded evaluator context.
+- User-facing scientific product discovery and presentation.
+- On-demand delivery of individual scientific files.
+- Downstream scientific artifact binding and consumption.
+
+Scientific applications may produce many intermediate and
+final products within the same retained directory.
+
+User-facing clients should support selective presentation
+of principal scientific products without requiring every
+directory member to be displayed or downloaded by default.
+
+Product presentation policy is independent of scientific
+artifact registration and retention.
+
+Large scientific products should not be automatically copied
+into the MAASAI local artifact store merely because a
+scientific execution completes.
+
+Download integrations should preserve the explicit pipeline,
+node, run, artifact and directory-member identities, together
+with the parent manifest digest, expected member checksum
+and expected member size.
+
+Authorization must be established through trusted
+authentication and ownership contracts. Filesystem paths
+and reusable CAESAR-REST authentication credentials must
+not be exposed in user-facing download links.
+
+Scientific approval and preferred-run selection are not
+prerequisites for downloading an otherwise authorized
+retained candidate product.
+
+Successful delivery does not establish scientific acceptance
+or authorize downstream processing.
+
+The CAESAR-REST large-download implementation provides
+a verified disk-backed snapshot for the requested file.
+
+It does not itself provide MAASAI browser-facing signed
+download links, OpenWebUI product presentation or
+guaranteed resumable downloads.
+
+Those client-facing capabilities are separate integration
+responsibilities.
+
+For the retrieval contract and operational limits, see
+[Retained directory-member access](api/scientific-pipelines.md#1261-list-and-retrieve-retained-directory-members).
+
+For deployment considerations, see
+[Pipeline artifact retention](deployment/artifact-retention.md).  
   
 ## 8. Explicit limitations of the current contract
 
